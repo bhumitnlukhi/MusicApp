@@ -25,30 +25,25 @@ class NowPlayingScreen extends StatefulWidget {
   State<NowPlayingScreen> createState() => _NowPlayingScreenState();
 }
 
-class _NowPlayingScreenState extends State<NowPlayingScreen>
-    with SingleTickerProviderStateMixin {
-  /// Downward drag in pixels for drag-to-dismiss.
-  late final _dismiss = AnimationController.unbounded(vsync: this);
-
-  void _onDragUpdate(DragUpdateDetails d) =>
-      _dismiss.value = math.max(0, _dismiss.value + d.delta.dy);
-
-  void _onDragEnd(DragEndDetails d) {
-    if (_dismiss.value > 140 || (d.primaryVelocity ?? 0) > 700) {
-      Navigator.pop(context);
-    } else {
-      _dismiss.animateTo(
-        0,
-        duration: const Duration(milliseconds: 520),
-        curve: Curves.easeOutBack,
-      );
-    }
+class _NowPlayingScreenState extends State<NowPlayingScreen> {
+  SheetPageRoute<dynamic>? get _sheet {
+    final route = ModalRoute.of(context);
+    return route is SheetPageRoute ? route : null;
   }
 
-  @override
-  void dispose() {
-    _dismiss.dispose();
-    super.dispose();
+  /// Drag moves the route itself, so the close animation and the finger are
+  /// the same motion. A second transform on top of the route made the sheet
+  /// jump when the system back button or the chevron finished the pop.
+  void _onDragUpdate(DragUpdateDetails d) {
+    final height = MediaQuery.sizeOf(context).height;
+    if (height <= 0) return;
+    _sheet?.dragBy(d.delta.dy / height);
+  }
+
+  void _onDragEnd(DragEndDetails d) {
+    final height = MediaQuery.sizeOf(context).height;
+    final velocity = height <= 0 ? 0.0 : (d.primaryVelocity ?? 0) / height;
+    _sheet?.endDrag(velocity: velocity);
   }
 
   @override
@@ -92,36 +87,18 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
           return GestureDetector(
             onVerticalDragUpdate: _onDragUpdate,
             onVerticalDragEnd: _onDragEnd,
-            child: AnimatedBuilder(
-              animation: _dismiss,
-              builder: (context, child) {
-                final dy = _dismiss.value;
-                final s = 1 - math.min(dy / 2400, 0.12).toDouble();
-                return Transform(
-                  alignment: Alignment.topCenter,
-                  transform: Matrix4.identity()
-                    ..translateByDouble(0, dy, 0, 1)
-                    ..scaleByDouble(s, s, 1, 1),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(math.min(dy / 4, 32)),
-                    clipBehavior: dy == 0 ? Clip.none : Clip.antiAlias,
-                    child: child,
+            child: Scaffold(
+              body: Stack(
+                fit: StackFit.expand,
+                children: [
+                  MoodBackdrop(
+                    imageUrl: track.imageUrl,
+                    animate: player.isPlaying,
                   ),
-                );
-              },
-              child: Scaffold(
-                body: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    MoodBackdrop(
-                      imageUrl: track.imageUrl,
-                      animate: player.isPlaying,
-                    ),
-                    SafeArea(
-                      child: _PlayerLayout(player: player, track: track),
-                    ),
-                  ],
-                ),
+                  SafeArea(
+                    child: _PlayerLayout(player: player, track: track),
+                  ),
+                ],
               ),
             ),
           );
@@ -413,8 +390,8 @@ class _ArtworkStageState extends State<_ArtworkStage>
     _swipe.value = dir * 1.1;
     _swipe.animateTo(
       0,
-      duration: const Duration(milliseconds: 720),
-      curve: Motion.decelerate,
+      duration: const Duration(milliseconds: 480),
+      curve: Curves.easeOutCubic,
     );
     _syncFloat();
   }
@@ -441,11 +418,7 @@ class _ArtworkStageState extends State<_ArtworkStage>
         ? -1
         : 0;
     if (dir == 0) {
-      _swipe.animateTo(
-        0,
-        duration: const Duration(milliseconds: 520),
-        curve: Curves.easeOutBack,
-      );
+      _swipe.animateTo(0, duration: Motion.medium, curve: Curves.easeOutCubic);
       return;
     }
     // Fling the card out, then change song; it comes back in via _onPlayer.
@@ -467,8 +440,8 @@ class _ArtworkStageState extends State<_ArtworkStage>
             _swipe.value = dir * 1.1;
             _swipe.animateTo(
               0,
-              duration: const Duration(milliseconds: 620),
-              curve: Motion.decelerate,
+              duration: const Duration(milliseconds: 420),
+              curve: Curves.easeOutCubic,
             );
           });
         });
@@ -512,8 +485,8 @@ class _ArtworkStageState extends State<_ArtworkStage>
             onPointerMove: (e) => _setTouch(e.localPosition, stageSize),
             onPointerUp: (_) => _press.animateTo(
               0,
-              duration: const Duration(milliseconds: 600),
-              curve: Curves.easeOutBack,
+              duration: Motion.medium,
+              curve: Curves.easeOutCubic,
             ),
             onPointerCancel: (_) =>
                 _press.animateTo(0, duration: Motion.medium),
@@ -527,9 +500,9 @@ class _ArtworkStageState extends State<_ArtworkStage>
               onHorizontalDragEnd: (d) => _onDragEnd(d, math.max(side, 1)),
               child: AnimatedScale(
                 // Paused covers sit back a little, like Apple Music.
-                scale: playing ? 1 : 0.86,
-                duration: const Duration(milliseconds: 700),
-                curve: playing ? Curves.easeOutBack : Curves.easeOutCubic,
+                scale: playing ? 1 : 0.92,
+                duration: const Duration(milliseconds: 420),
+                curve: Curves.easeOutCubic,
                 child: AnimatedBuilder(
                   animation: _merged,
                   builder: (context, child) => _transformed(child!, side),
@@ -682,7 +655,7 @@ class _ToggleIcon extends StatelessWidget {
         ),
         AnimatedContainer(
           duration: Motion.medium,
-          curve: Curves.easeOutBack,
+          curve: Curves.easeOutCubic,
           width: active ? 4 : 0,
           height: active ? 4 : 0,
           decoration: BoxDecoration(color: p.accent, shape: BoxShape.circle),

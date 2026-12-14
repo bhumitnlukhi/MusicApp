@@ -12,4 +12,8 @@ abstract class MusicRepository {
 
   Future<ArtistDetails> artist(String id);
   Future<AlbumDetails> album(String id);
+
+  /// Fresh copies of [tracks]. Sources with expiring stream urls override
+  /// this; everyone else plays [tracks] as they are.
+  Future<List<Track>> refreshTracks(List<Track> tracks) async => tracks;
 }

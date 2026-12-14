@@ -88,6 +88,9 @@ class _FakeRepo implements MusicRepository {
   @override
   Future<AlbumDetails> album(String id) async =>
       AlbumDetails(summary: _album, tracks: _tracks);
+
+  @override
+  Future<List<Track>> refreshTracks(List<Track> tracks) async => tracks;
 }
 
 class _FakeLyrics implements LyricsRepository {

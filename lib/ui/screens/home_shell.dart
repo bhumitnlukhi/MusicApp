@@ -53,29 +53,37 @@ class _HomeShellState extends State<HomeShell> {
   @override
   Widget build(BuildContext context) {
     final dark = _tabIsDark[_tab];
-    return ThemedScreen(
-      dark: dark,
-      child: Scaffold(
-        body: _TabStack(
-          index: _tab,
-          children: [
-            DiscoverScreen(
-              onOpenSearch: () {
-                _select(1);
-                _searchFocus.requestFocus();
-              },
-            ),
-            SearchScreen(focusNode: _searchFocus),
-            const LibraryScreen(),
-            const CollectionScreen(source: LikedSource(), embedded: true),
-          ],
-        ),
-        bottomNavigationBar: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const MiniPlayer(),
-            _BottomNav(selected: _tab, onSelect: _select),
-          ],
+    // System back pops a pushed screen first. On the shell itself it returns
+    // to Home instead of leaving the app from Search, Library, or Liked.
+    return PopScope(
+      canPop: _tab == 0,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _select(0);
+      },
+      child: ThemedScreen(
+        dark: dark,
+        child: Scaffold(
+          body: _TabStack(
+            index: _tab,
+            children: [
+              DiscoverScreen(
+                onOpenSearch: () {
+                  _select(1);
+                  _searchFocus.requestFocus();
+                },
+              ),
+              SearchScreen(focusNode: _searchFocus),
+              const LibraryScreen(),
+              const CollectionScreen(source: LikedSource(), embedded: true),
+            ],
+          ),
+          bottomNavigationBar: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const MiniPlayer(),
+              _BottomNav(selected: _tab, onSelect: _select),
+            ],
+          ),
         ),
       ),
     );
@@ -149,8 +157,10 @@ class _TabPageState extends State<_TabPage>
             // Tab switches only fade/move this cached layer.
             child: RepaintBoundary(child: widget.child),
             builder: (context, child) {
-              final t = Motion.decelerate.transform(_c.value);
+              final t = Curves.easeOutCubic.transform(_c.value);
               // Hidden tabs are neither painted nor visible to semantics.
+              // A short fade and rise. A perspective scale here repaints the
+              // whole tab on every frame of the switch.
               return Visibility(
                 visible: _c.value > 0,
                 maintainState: true,
@@ -158,11 +168,8 @@ class _TabPageState extends State<_TabPage>
                 maintainSize: true,
                 child: Opacity(
                   opacity: _c.value,
-                  child: Transform(
-                    alignment: Alignment.topCenter,
-                    transform: Motion.perspective()
-                      ..translateByDouble(0, (1 - t) * 24, 0, 1)
-                      ..scaleByDouble(0.96 + 0.04 * t, 0.96 + 0.04 * t, 1, 1),
+                  child: Transform.translate(
+                    offset: Offset(0, (1 - t) * 12),
                     child: child,
                   ),
                 ),
@@ -206,8 +213,8 @@ class _BottomNav extends StatelessWidget {
             children: [
               // Sliding selection pill (each slot is a quarter of the width).
               AnimatedAlign(
-                duration: const Duration(milliseconds: 460),
-                curve: Curves.easeOutBack,
+                duration: Motion.medium,
+                curve: Curves.easeOutCubic,
                 alignment: Alignment(
                   -1 + 2 * selected / (_items.length - 1),
                   0,
@@ -291,9 +298,9 @@ class _NavIcon extends StatelessWidget {
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         AnimatedScale(
-          scale: selected ? 1.12 : 1,
-          duration: const Duration(milliseconds: 420),
-          curve: Curves.easeOutBack,
+          scale: selected ? 1.08 : 1,
+          duration: Motion.medium,
+          curve: Curves.easeOutCubic,
           child: AnimatedSwitcher(
             duration: Motion.medium,
             transitionBuilder: (child, a) => RotationTransition(

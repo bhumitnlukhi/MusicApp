@@ -226,8 +226,8 @@ class _FeaturedCarouselState extends State<_FeaturedCarousel> {
       }
       _controller.animateToPage(
         (_page + 1) % widget.mixes.length,
-        duration: const Duration(milliseconds: 900),
-        curve: Motion.emphasized,
+        duration: const Duration(milliseconds: 640),
+        curve: Curves.easeInOutCubic,
       );
     });
   }
@@ -272,19 +272,18 @@ class _FeaturedCarouselState extends State<_FeaturedCarousel> {
                           ? _controller.page!
                           : _page.toDouble();
                       final delta = (i - page).clamp(-1.5, 1.5);
-                      final s = 1 - delta.abs() * 0.1;
+                      final s = 1 - delta.abs() * 0.06;
                       return Transform(
                         alignment: delta > 0
                             ? Alignment.centerLeft
                             : Alignment.centerRight,
+                        filterQuality: FilterQuality.low,
                         transform: Motion.perspective()
-                          ..rotateY(-delta * 0.55)
+                          ..rotateY(-delta * 0.32)
                           ..scaleByDouble(s, s, 1, 1),
-                        child: Opacity(
-                          opacity: (1 - delta.abs() * 0.35).clamp(0.0, 1.0),
-                          // Cached card: swiping only moves the layer.
-                          child: RepaintBoundary(child: child),
-                        ),
+                        // Cached card: swiping only moves the layer. Skipping
+                        // Opacity avoids an extra offscreen buffer per frame.
+                        child: RepaintBoundary(child: child),
                       );
                     },
                   ),

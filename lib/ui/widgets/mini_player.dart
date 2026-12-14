@@ -67,8 +67,8 @@ class _MiniPlayerBarState extends State<_MiniPlayerBar>
     }
     _drag.animateTo(
       0,
-      duration: const Duration(milliseconds: 480),
-      curve: Curves.easeOutBack,
+      duration: Motion.medium,
+      curve: Curves.easeOutCubic,
     );
   }
 

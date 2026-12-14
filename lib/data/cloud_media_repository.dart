@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:dart_des/dart_des.dart';
+import 'package:flutter/foundation.dart';
 import 'package:dio/dio.dart';
 
 import 'models.dart';
@@ -9,20 +10,21 @@ import 'music_repository.dart';
 /// Cloud stream repository providing search, catalog, and metadata.
 class CloudMediaRepository implements MusicRepository {
   CloudMediaRepository({Dio? dio})
-      : _dio = dio ??
-            Dio(
-              BaseOptions(
-                baseUrl: _decodeBaseUrl(),
-                queryParameters: {
-                  '_format': 'json',
-                  '_marker': '0',
-                  'ctx': 'wap6dot0',
-                },
-                responseType: ResponseType.json,
-                connectTimeout: const Duration(seconds: 10),
-                receiveTimeout: const Duration(seconds: 15),
-              ),
-            );
+    : _dio =
+          dio ??
+          Dio(
+            BaseOptions(
+              baseUrl: _decodeBaseUrl(),
+              queryParameters: {
+                '_format': 'json',
+                '_marker': '0',
+                'ctx': 'wap6dot0',
+              },
+              responseType: ResponseType.json,
+              connectTimeout: const Duration(seconds: 10),
+              receiveTimeout: const Duration(seconds: 15),
+            ),
+          );
 
   final Dio _dio;
   final Map<String, Future<Object?>> _cache = {};
@@ -30,7 +32,9 @@ class CloudMediaRepository implements MusicRepository {
   static const _k = '38346591';
 
   static String _decodeBaseUrl() {
-    return utf8.decode(base64Decode('aHR0cHM6Ly93d3cuamlvc2Fhdm4uY29tL2FwaS5waHA='));
+    return utf8.decode(
+      base64Decode('aHR0cHM6Ly93d3cuamlvc2Fhdm4uY29tL2FwaS5waHA='),
+    );
   }
 
   Future<T> _cached<T>(String key, Future<T> Function() load) {
@@ -61,9 +65,7 @@ class CloudMediaRepository implements MusicRepository {
       },
       options: Options(
         responseType: ResponseType.plain,
-        headers: {
-          'cookie': 'L=english; gdpr_acceptance=true; DL=english',
-        },
+        headers: {'cookie': 'L=english; gdpr_acceptance=true; DL=english'},
       ),
     );
 
@@ -130,95 +132,100 @@ class CloudMediaRepository implements MusicRepository {
 
   @override
   Future<ArtistDetails> artist(String id) => _cached('artist:$id', () async {
-        final (details, songsRes, albumsRes) = await (
-          _request(
-            call: 'artist.getArtistPageDetails',
-            isAPIv4: true,
-            queryParameters: {'artistId': id},
-          ),
-          _request(
-            call: 'artist.getArtistMoreSong',
-            queryParameters: {'artistId': id, 'page': 0},
-          ),
-          _request(
-            call: 'artist.getArtistMoreAlbum',
-            isAPIv4: true,
-            queryParameters: {'artistId': id, 'page': 0},
-          ),
-        ).wait;
+    final (details, songsRes, albumsRes) = await (
+      _request(
+        call: 'artist.getArtistPageDetails',
+        isAPIv4: true,
+        queryParameters: {'artistId': id},
+      ),
+      _request(
+        call: 'artist.getArtistMoreSong',
+        queryParameters: {'artistId': id, 'page': 0},
+      ),
+      _request(
+        call: 'artist.getArtistMoreAlbum',
+        isAPIv4: true,
+        queryParameters: {'artistId': id, 'page': 0},
+      ),
+    ).wait;
 
-        final rawTopSongs = songsRes['topSongs'];
-        final songsList = (rawTopSongs is Map && rawTopSongs['songs'] is List)
-            ? rawTopSongs['songs'] as List
-            : (details['topSongs'] is List ? details['topSongs'] as List : []);
+    final rawTopSongs = songsRes['topSongs'];
+    final songsList = (rawTopSongs is Map && rawTopSongs['songs'] is List)
+        ? rawTopSongs['songs'] as List
+        : (details['topSongs'] is List ? details['topSongs'] as List : []);
 
-        final tracks = songsList
-            .whereType<Map<String, dynamic>>()
-            .map((item) {
-              if (item.containsKey('more_info')) {
-                return _mapTrackFromMoreInfo(item);
-              }
-              return _mapTrack(item);
-            })
-            .whereType<Track>()
-            .toList();
+    final tracks = songsList
+        .whereType<Map<String, dynamic>>()
+        .map((item) {
+          if (item.containsKey('more_info')) {
+            return _mapTrackFromMoreInfo(item);
+          }
+          return _mapTrack(item);
+        })
+        .whereType<Track>()
+        .toList();
 
-        final rawTopAlbums = albumsRes['topAlbums'];
-        final albumsList = (rawTopAlbums is Map && rawTopAlbums['albums'] is List)
-            ? rawTopAlbums['albums'] as List
-            : (details['topAlbums'] is List ? details['topAlbums'] as List : []);
+    final rawTopAlbums = albumsRes['topAlbums'];
+    final albumsList = (rawTopAlbums is Map && rawTopAlbums['albums'] is List)
+        ? rawTopAlbums['albums'] as List
+        : (details['topAlbums'] is List ? details['topAlbums'] as List : []);
 
-        final albums = albumsList
-            .whereType<Map<String, dynamic>>()
-            .map(_mapAlbumSummary)
-            .toList();
+    final albums = albumsList
+        .whereType<Map<String, dynamic>>()
+        .map(_mapAlbumSummary)
+        .toList();
 
-        final summary = _mapArtistSummary(details);
+    final summary = _mapArtistSummary(details);
 
-        return ArtistDetails(
-          summary: summary,
-          followers: int.tryParse(details['follower_count']?.toString() ?? ''),
-          bio: _parseBio(details['bio']?.toString()),
-          language: details['dominantLanguage']?.toString() ?? details['dominant_language']?.toString(),
-          topTracks: _uniqueByTitle(tracks),
-          albums: albums,
-        );
-      });
+    return ArtistDetails(
+      summary: summary,
+      followers: int.tryParse(details['follower_count']?.toString() ?? ''),
+      bio: _parseBio(details['bio']?.toString()),
+      language:
+          details['dominantLanguage']?.toString() ??
+          details['dominant_language']?.toString(),
+      topTracks: _uniqueByTitle(tracks),
+      albums: albums,
+    );
+  });
 
   @override
   Future<AlbumDetails> album(String id) => _cached('album:$id', () async {
-        final res = await _request(
-          call: 'content.getAlbumDetails',
-          queryParameters: {'albumid': id},
-        );
+    final res = await _request(
+      call: 'content.getAlbumDetails',
+      queryParameters: {'albumid': id},
+    );
 
-        final rawSongs = res['songs'];
-        final tracks = rawSongs is List
-            ? rawSongs
-                .whereType<Map<String, dynamic>>()
-                .map(_mapTrack)
-                .whereType<Track>()
-                .toList()
-            : <Track>[];
+    final rawSongs = res['songs'];
+    final tracks = rawSongs is List
+        ? rawSongs
+              .whereType<Map<String, dynamic>>()
+              .map(_mapTrack)
+              .whereType<Track>()
+              .toList()
+        : <Track>[];
 
-        var summary = _mapAlbumSummary(res);
-        if (summary.artist.isEmpty && tracks.isNotEmpty) {
-          summary = AlbumSummary(
-            id: summary.id,
-            title: summary.title,
-            artist: tracks.first.artist.split(',').first,
-            year: summary.year,
-            imageUrl: summary.imageUrl,
-          );
-        }
-        return AlbumDetails(summary: summary, tracks: tracks);
-      });
+    var summary = _mapAlbumSummary(res);
+    if (summary.artist.isEmpty && tracks.isNotEmpty) {
+      summary = AlbumSummary(
+        id: summary.id,
+        title: summary.title,
+        artist: tracks.first.artist.split(',').first,
+        year: summary.year,
+        imageUrl: summary.imageUrl,
+      );
+    }
+    return AlbumDetails(summary: summary, tracks: tracks);
+  });
 
   // ---- mapping helpers ------------------------------------------------------
 
   Track? _mapTrack(Map<String, dynamic> json) {
-    final encUrl = json['encrypted_media_url']?.toString() ??
-        (json['more_info'] is Map ? json['more_info']['encrypted_media_url']?.toString() : null);
+    final encUrl =
+        json['encrypted_media_url']?.toString() ??
+        (json['more_info'] is Map
+            ? json['more_info']['encrypted_media_url']?.toString()
+            : null);
 
     if (encUrl == null || encUrl.isEmpty) return null;
 
@@ -226,10 +233,16 @@ class CloudMediaRepository implements MusicRepository {
     if (streamUrl == null || streamUrl.isEmpty) return null;
 
     final title = json['song']?.toString() ?? json['title']?.toString() ?? '';
-    final albumTitle = json['album']?.toString() ??
-        (json['more_info'] is Map ? json['more_info']['album']?.toString() ?? '' : '');
-    final albumId = json['albumid']?.toString() ??
-        (json['more_info'] is Map ? json['more_info']['album_id']?.toString() ?? '' : '');
+    final albumTitle =
+        json['album']?.toString() ??
+        (json['more_info'] is Map
+            ? json['more_info']['album']?.toString() ?? ''
+            : '');
+    final albumId =
+        json['albumid']?.toString() ??
+        (json['more_info'] is Map
+            ? json['more_info']['album_id']?.toString() ?? ''
+            : '');
 
     final primaryArtists = json['primary_artists']?.toString() ?? '';
     final featuredArtists = json['featured_artists']?.toString() ?? '';
@@ -254,6 +267,7 @@ class CloudMediaRepository implements MusicRepository {
       duration: Duration(seconds: durationSec),
       artistId: artistId,
       playCount: playCount,
+      fetchedAt: DateTime.now(),
     );
   }
 
@@ -277,17 +291,30 @@ class CloudMediaRepository implements MusicRepository {
     if (artistMap is Map) {
       final primary = artistMap['primary_artists'];
       if (primary is List && primary.isNotEmpty) {
-        artist = primary.map((e) => e is Map ? e['name'] : '').where((e) => e.isNotEmpty).join(', ');
-        primaryArtistsId = primary.map((e) => e is Map ? e['id'] : '').where((e) => e.isNotEmpty).join(', ');
+        artist = primary
+            .map((e) => e is Map ? e['name'] : '')
+            .where((e) => e.isNotEmpty)
+            .join(', ');
+        primaryArtistsId = primary
+            .map((e) => e is Map ? e['id'] : '')
+            .where((e) => e.isNotEmpty)
+            .join(', ');
       }
     }
     if (artist.isEmpty) {
-      artist = more['singers']?.toString() ?? json['primary_artists']?.toString() ?? '';
+      artist =
+          more['singers']?.toString() ??
+          json['primary_artists']?.toString() ??
+          '';
     }
 
     final rawImage = json['image']?.toString();
     final imageUrl = _bestImage(rawImage);
-    final durationSec = int.tryParse(more['duration']?.toString() ?? json['duration']?.toString() ?? '') ?? 0;
+    final durationSec =
+        int.tryParse(
+          more['duration']?.toString() ?? json['duration']?.toString() ?? '',
+        ) ??
+        0;
     final artistId = primaryArtistsId.split(',').first.trim().nullIfEmpty;
     final playCount = int.tryParse(json['play_count']?.toString() ?? '');
 
@@ -302,7 +329,65 @@ class CloudMediaRepository implements MusicRepository {
       duration: Duration(seconds: durationSec),
       artistId: artistId,
       playCount: playCount,
+      fetchedAt: DateTime.now(),
     );
+  }
+
+  /// Re-issues stream urls for songs saved in history, likes, and playlists.
+  /// Local files and anything that fails to refresh are left untouched.
+  @override
+  Future<List<Track>> refreshTracks(List<Track> tracks) async {
+    final ids = tracks
+        .where((t) => t.needsFreshUrl && t.id.isNotEmpty)
+        .map((t) => t.id)
+        .toSet()
+        .toList();
+    if (ids.isEmpty) return tracks;
+
+    final fresh = <String, Track>{};
+    const chunk = 20;
+    for (var i = 0; i < ids.length; i += chunk) {
+      final end = i + chunk > ids.length ? ids.length : i + chunk;
+      try {
+        final res = await _request(
+          call: 'song.getDetails',
+          isAPIv4: true,
+          queryParameters: {'pids': ids.sublist(i, end).join(',')},
+        );
+        for (final json in _songMaps(res)) {
+          final track = json.containsKey('more_info')
+              ? _mapTrackFromMoreInfo(json)
+              : _mapTrack(json);
+          if (track != null && track.id.isNotEmpty) fresh[track.id] = track;
+        }
+      } catch (e) {
+        debugPrint('refreshTracks failed: $e');
+      }
+    }
+    if (fresh.isEmpty) return tracks;
+    return [for (final t in tracks) fresh[t.id] ?? t];
+  }
+
+  Iterable<Map<String, dynamic>> _songMaps(Map<String, dynamic> res) sync* {
+    final songs = res['songs'];
+    if (songs is List) {
+      for (final item in songs) {
+        if (item is Map) yield Map<String, dynamic>.from(item);
+      }
+      return;
+    }
+    if (songs is Map) {
+      for (final item in songs.values) {
+        if (item is Map) yield Map<String, dynamic>.from(item);
+      }
+      return;
+    }
+    for (final item in res.values) {
+      if (item is Map &&
+          (item['encrypted_media_url'] != null || item['song'] != null)) {
+        yield Map<String, dynamic>.from(item);
+      }
+    }
   }
 
   ArtistSummary _mapArtistSummary(Map<String, dynamic> json) {
@@ -328,7 +413,11 @@ class CloudMediaRepository implements MusicRepository {
       final artistMap = more['artist_map'] ?? more['artistMap'];
       if (artistMap is Map && artistMap['primary_artists'] is List) {
         final primary = artistMap['primary_artists'] as List;
-        artist = primary.map((e) => e is Map ? e['name']?.toString() ?? '' : '').where((e) => e.isNotEmpty).take(2).join(', ');
+        artist = primary
+            .map((e) => e is Map ? e['name']?.toString() ?? '' : '')
+            .where((e) => e.isNotEmpty)
+            .take(2)
+            .join(', ');
       }
     }
 
@@ -402,4 +491,3 @@ class CloudMediaRepository implements MusicRepository {
 extension on String {
   String? get nullIfEmpty => isEmpty ? null : this;
 }
-

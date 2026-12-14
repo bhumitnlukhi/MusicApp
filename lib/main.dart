@@ -36,7 +36,10 @@ Future<void> main() async {
         Provider<LyricsRepository>(create: (_) => LyricsRepository()),
         ChangeNotifierProvider.value(value: library),
         ChangeNotifierProvider(
-          create: (_) => PlayerController(onTrackStarted: library.addRecent),
+          create: (context) => PlayerController(
+            onTrackStarted: library.addRecent,
+            refreshTracks: context.read<MusicRepository>().refreshTracks,
+          ),
         ),
         ChangeNotifierProvider(
           create: (_) => LocalAudioController()..checkAndLoad(),

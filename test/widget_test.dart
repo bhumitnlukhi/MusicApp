@@ -2,7 +2,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:music_app/data/catalog.dart';
 import 'package:music_app/data/models.dart';
 import 'package:music_app/data/music_repository.dart';
+import 'package:music_app/state/library_controller.dart';
 import 'package:music_app/ui/widgets/common.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 Track _t(String id, String title, String artist) => Track(
   id: id,
@@ -26,6 +28,9 @@ class _FakeRepo implements MusicRepository {
     if (r == null) throw Exception('offline');
     return r.take(limit).toList();
   }
+
+  @override
+  Future<List<Track>> refreshTracks(List<Track> tracks) async => tracks;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -68,7 +73,51 @@ void main() {
     final back = Track.fromJson(t.toJson());
     expect(back.id, t.id);
     expect(back.duration, t.duration);
+    expect(back.fetchedAt, isNull);
   });
+
+  test('saved cloud songs need a fresh stream url, local files do not', () {
+    final saved = _t('1', 'One', 'A');
+    expect(saved.needsFreshUrl, isTrue);
+
+    final fresh = Track(
+      id: saved.id,
+      title: saved.title,
+      artist: saved.artist,
+      album: saved.album,
+      albumId: saved.albumId,
+      imageUrl: saved.imageUrl,
+      streamUrl: saved.streamUrl,
+      duration: saved.duration,
+      fetchedAt: DateTime.now(),
+    );
+    expect(fresh.needsFreshUrl, isFalse);
+    expect(Track.fromJson(fresh.toJson()).fetchedAt, isNotNull);
+
+    final local = Track(
+      id: 'local_4',
+      title: 'Voice memo',
+      artist: 'Device Audio',
+      album: 'Local Files',
+      albumId: 'device_audio',
+      imageUrl: '',
+      streamUrl: 'content://media/external/audio/4',
+      duration: const Duration(minutes: 1),
+    );
+    expect(local.needsFreshUrl, isFalse);
+  });
+
+  test(
+    'recent history keeps the latest song first without duplicates',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final library = await LibraryController.load();
+      library.addRecent(_t('1', 'One', 'A'));
+      library.addRecent(_t('2', 'Two', 'B'));
+      library.addRecent(_t('1', 'One', 'A'));
+      expect(library.recent.map((t) => t.id), ['1', '2']);
+    },
+  );
 
   test('formatters', () {
     expect(formatDuration(const Duration(seconds: 251)), '4:11');

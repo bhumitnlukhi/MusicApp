@@ -13,7 +13,7 @@ import '../data/models.dart';
 /// physically reordering the upcoming tracks (and restoring them on toggle
 /// off) rather than just_audio's shuffle mode, so there's one source of truth.
 class PlayerController extends ChangeNotifier {
-  PlayerController({this.onTrackStarted}) {
+  PlayerController({this.onTrackStarted, this.refreshTracks}) {
     _subs.addAll([
       _player.currentIndexStream.listen(_onIndexChanged),
       _player.playerStateStream.listen((_) => notifyListeners()),
@@ -26,6 +26,9 @@ class PlayerController extends ChangeNotifier {
 
   final void Function(Track track)? onTrackStarted;
 
+  /// Re-issues expired stream urls before playback. Null plays tracks as-is.
+  final Future<List<Track>> Function(List<Track> tracks)? refreshTracks;
+
   final _player = AudioPlayer();
   final _subs = <StreamSubscription<Object?>>[];
   final _errors = StreamController<String>.broadcast();
@@ -35,6 +38,14 @@ class PlayerController extends ChangeNotifier {
   bool _shuffle = false;
   List<Track>? _unshuffledUpcoming;
   String? _lastStartedId;
+
+  /// Bumped on every [playTracks] so a slow refresh can't start the wrong song.
+  int _generation = 0;
+
+  /// While set, index events other than this one are ignored. Loading a queue
+  /// briefly reports index 0 (or the previous song's index) before the song
+  /// the user actually picked, which was writing the wrong track into history.
+  int? _acceptedIndex;
 
   // ---- read state ----------------------------------------------------------
 
@@ -65,22 +76,52 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> playTracks(List<Track> tracks, {int index = 0}) async {
     if (tracks.isEmpty) return;
+    final generation = ++_generation;
+    final start = index.clamp(0, tracks.length - 1).toInt();
+    // Show the pick immediately. History is recorded only after the player
+    // actually loads this index, so a stale index event can't sneak in.
+    _acceptedIndex = start;
     _queue = List.of(tracks);
-    _index = index;
+    _index = start;
     _shuffle = false;
     _unshuffledUpcoming = null;
+    _lastStartedId = null;
     notifyListeners();
+
+    var list = _queue;
+    final refresh = refreshTracks;
+    if (refresh != null && list.any((t) => t.needsFreshUrl)) {
+      try {
+        final fresh = await refresh(list).timeout(const Duration(seconds: 6));
+        if (generation != _generation) return;
+        if (fresh.isNotEmpty) {
+          list = fresh;
+          _queue = List.of(fresh);
+          _index = start.clamp(0, fresh.length - 1).toInt();
+          _acceptedIndex = _index;
+          notifyListeners();
+        }
+      } catch (e) {
+        debugPrint('Stream refresh failed, using saved urls: $e');
+      }
+    }
+    if (generation != _generation || _queue.isEmpty) return;
+
     try {
       await _player.setAudioSources(
         _queue.map(_source).toList(),
-        initialIndex: index,
+        initialIndex: _index,
       );
+      if (generation != _generation) return;
+      _commitHistory();
       unawaited(_player.play());
     } on PlayerInterruptedException {
       // A newer playTracks call replaced this one.
     } catch (e) {
       _errors.add("Couldn't start playback");
       debugPrint('playTracks failed: $e');
+    } finally {
+      if (generation == _generation) _acceptedIndex = null;
     }
   }
 
@@ -211,13 +252,21 @@ class PlayerController extends ChangeNotifier {
   // ---- internals -----------------------------------------------------------
 
   void _onIndexChanged(int? index) {
+    final armed = _acceptedIndex;
+    // Drop the index the player emits while it is still loading the queue.
+    if (armed != null && index != armed) return;
     _index = index;
-    final track = current;
-    if (track != null && track.id != _lastStartedId) {
-      _lastStartedId = track.id;
-      onTrackStarted?.call(track);
-    }
+    // User-started plays are recorded once setAudioSources succeeds. This
+    // path is auto-advance and skip, after the load has settled.
+    if (armed == null) _commitHistory();
     notifyListeners();
+  }
+
+  void _commitHistory() {
+    final track = current;
+    if (track == null || track.id == _lastStartedId) return;
+    _lastStartedId = track.id;
+    onTrackStarted?.call(track);
   }
 
   AudioSource _source(Track t) => AudioSource.uri(

@@ -15,6 +15,7 @@ class Track {
     required this.duration,
     this.artistId,
     this.playCount,
+    this.fetchedAt,
   });
 
   final String id;
@@ -30,6 +31,23 @@ class Track {
   final String? artistId;
   final int? playCount;
 
+  /// When this track's [streamUrl] was last issued. Saved songs and history
+  /// keep the url, which expires, so playback refreshes anything older than
+  /// [_freshFor].
+  final DateTime? fetchedAt;
+
+  static const _freshFor = Duration(minutes: 30);
+
+  /// Cloud urls go stale. Local files and freshly loaded songs do not.
+  bool get needsFreshUrl {
+    if (id.startsWith('local_')) return false;
+    final scheme = Uri.tryParse(streamUrl)?.scheme;
+    if (scheme != 'http' && scheme != 'https') return false;
+    final at = fetchedAt;
+    if (at == null) return true;
+    return DateTime.now().difference(at) > _freshFor;
+  }
+
   Map<String, dynamic> toJson() => {
     'id': id,
     'title': title,
@@ -41,6 +59,7 @@ class Track {
     'duration': duration.inSeconds,
     'artistId': artistId,
     'playCount': playCount,
+    'fetchedAt': fetchedAt?.millisecondsSinceEpoch,
   };
 
   factory Track.fromJson(Map<String, dynamic> json) => Track(
@@ -54,6 +73,9 @@ class Track {
     duration: Duration(seconds: json['duration'] as int),
     artistId: json['artistId'] as String?,
     playCount: json['playCount'] as int?,
+    fetchedAt: json['fetchedAt'] is int
+        ? DateTime.fromMillisecondsSinceEpoch(json['fetchedAt'] as int)
+        : null,
   );
 }
 

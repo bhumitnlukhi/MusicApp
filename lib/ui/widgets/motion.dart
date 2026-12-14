@@ -11,15 +11,33 @@ import '../../core/theme/app_theme.dart';
 class Motion {
   Motion._();
 
-  static const fast = Duration(milliseconds: 180);
-  static const medium = Duration(milliseconds: 320);
-  static const slow = Duration(milliseconds: 520);
+  static const fast = Duration(milliseconds: 160);
+  static const medium = Duration(milliseconds: 280);
+  static const slow = Duration(milliseconds: 420);
 
   /// Material 3 "emphasized decelerate": quick start, long soft landing.
   static const decelerate = Cubic(0.05, 0.7, 0.1, 1.0);
 
   /// Material 3 "emphasized" in/out, for things that move across the screen.
   static const emphasized = Cubic(0.2, 0.0, 0.0, 1.0);
+
+  /// Progress of [animation] that stays glued to a finger.
+  ///
+  /// A back swipe drives the route from 1 toward 0 while its status stays
+  /// [AnimationStatus.completed]. Curving that value makes the page lag, then
+  /// jump. Programmatic pushes and pops still ease.
+  static double t(Animation<double> animation) {
+    final v = animation.value.clamp(0.0, 1.0);
+    final status = animation.status;
+    if (status == AnimationStatus.completed ||
+        status == AnimationStatus.dismissed) {
+      return v;
+    }
+    final curve = status == AnimationStatus.reverse
+        ? Curves.easeInOutCubic
+        : emphasized;
+    return curve.transform(v);
+  }
 
   /// Perspective strength for 3D transforms.
   static const depth = 0.0012;
@@ -43,10 +61,20 @@ class DepthPageTransitionsBuilder extends PageTransitionsBuilder {
   const DepthPageTransitionsBuilder();
 
   @override
-  Duration get transitionDuration => const Duration(milliseconds: 520);
+  Duration get transitionDuration => const Duration(milliseconds: 400);
 
   @override
-  Duration get reverseTransitionDuration => const Duration(milliseconds: 420);
+  Duration get reverseTransitionDuration => const Duration(milliseconds: 320);
+
+  /// Tells the screen underneath how to fall back as this route moves, so a
+  /// pop restores it instead of leaving it scaled and dimmed.
+  @override
+  DelegatedTransitionBuilder? get delegatedTransition =>
+      (context, animation, secondaryAnimation, allowSnapshotting, child) {
+        final page = child ?? const SizedBox.shrink();
+        if (Motion.reduced(context)) return page;
+        return RecedeTransition(animation: secondaryAnimation, child: page);
+      };
 
   @override
   Widget buildTransitions<T>(
@@ -55,37 +83,41 @@ class DepthPageTransitionsBuilder extends PageTransitionsBuilder {
     Animation<double> animation,
     Animation<double> secondaryAnimation,
     Widget child,
-  ) => RecedeTransition(
-    animation: secondaryAnimation,
-    child: AnimatedBuilder(
-      animation: animation,
-      child: child,
-      builder: (context, child) {
-        final t = Motion.decelerate.transform(animation.value);
-        final hidden = 1 - t;
-        return FractionalTranslation(
-          translation: Offset(hidden, 0),
-          child: Transform(
-            alignment: Alignment.centerLeft,
-            transform: Motion.perspective()..rotateY(-hidden * 0.55),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                boxShadow: [
-                  if (hidden > 0)
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.45 * t),
-                      blurRadius: 32,
-                      offset: const Offset(-8, 0),
-                    ),
-                ],
-              ),
+  ) {
+    if (Motion.reduced(context)) {
+      return FadeTransition(opacity: animation, child: child);
+    }
+    return RecedeTransition(
+      animation: secondaryAnimation,
+      child: AnimatedBuilder(
+        animation: animation,
+        child: child,
+        builder: (context, child) {
+          final t = Motion.t(animation);
+          final hidden = 1 - t;
+          // A finger-driven pop tracks the drag. The 3D swing is only for
+          // the button-driven transition, where there is no finger to follow.
+          if (route.popGestureInProgress ||
+              (animation.status == AnimationStatus.completed &&
+                  animation.value < 1)) {
+            return FractionalTranslation(
+              translation: Offset(hidden, 0),
+              child: child,
+            );
+          }
+          return FractionalTranslation(
+            translation: Offset(hidden, 0),
+            child: Transform(
+              alignment: Alignment.centerLeft,
+              filterQuality: FilterQuality.low,
+              transform: Motion.perspective()..rotateY(-hidden * 0.28),
               child: child,
             ),
-          ),
-        );
-      },
-    ),
-  );
+          );
+        },
+      ),
+    );
+  }
 }
 
 /// The screen under a newly pushed one: scales down, rounds its corners and
@@ -105,20 +137,18 @@ class RecedeTransition extends StatelessWidget {
     animation: animation,
     child: child,
     builder: (context, child) {
-      final s = Curves.easeOutCubic.transform(animation.value);
+      final s = Motion.t(animation);
       // Keep the widget tree identical at rest so page state is preserved.
-      return Transform(
-        alignment: Alignment.center,
-        transform: Motion.perspective()
-          ..scaleByDouble(1 - 0.08 * s, 1 - 0.08 * s, 1, 1)
-          ..rotateX(0.06 * s),
+      // Scale and a dim — no per-frame shadow or X-rotation, which shimmer.
+      return Transform.scale(
+        scale: 1 - 0.04 * s,
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(28 * s),
-          clipBehavior: s == 0 ? Clip.none : Clip.antiAlias,
+          borderRadius: BorderRadius.circular(24 * s),
+          clipBehavior: s == 0 ? Clip.none : Clip.hardEdge,
           child: DecoratedBox(
             position: DecorationPosition.foreground,
             decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.55 * s),
+              color: Colors.black.withValues(alpha: 0.4 * s),
             ),
             child: child,
           ),
@@ -129,16 +159,50 @@ class RecedeTransition extends StatelessWidget {
 }
 
 /// Full-screen player sheets (Now Playing, Lyrics, Queue): rise from the
-/// bottom tilting up into place like a card, while the previous screen
-/// recedes behind them.
+/// bottom, while the previous screen recedes behind them. A downward drag
+/// follows the finger; the horizontal back-swipe stays off so it can't
+/// fight that drag.
 class SheetPageRoute<T> extends MaterialPageRoute<T> {
   SheetPageRoute({required super.builder});
 
-  @override
-  Duration get transitionDuration => const Duration(milliseconds: 560);
+  /// True while a finger is dragging the sheet. The route then follows the
+  /// finger 1:1 instead of easing, so letting go doesn't jump.
+  bool followFinger = false;
+
+  /// Moves the sheet with a vertical drag. [deltaFraction] is the finger
+  /// movement as a fraction of the screen height, positive downward.
+  void dragBy(double deltaFraction) {
+    final c = controller;
+    if (c == null) return;
+    followFinger = true;
+    c.value = (c.value - deltaFraction).clamp(0.0, 1.0);
+  }
+
+  /// Finishes a drag: fling closed, or ease back to fully open.
+  void endDrag({required double velocity}) {
+    final c = controller;
+    if (c == null) return;
+    if (c.value < 0.82 || velocity > 0.9) {
+      navigator?.pop();
+      return;
+    }
+    c
+        .animateTo(1, duration: Motion.medium, curve: Curves.easeOutCubic)
+        .whenComplete(() {
+          if (isActive) followFinger = false;
+        });
+  }
 
   @override
-  Duration get reverseTransitionDuration => const Duration(milliseconds: 420);
+  Duration get transitionDuration => const Duration(milliseconds: 420);
+
+  @override
+  Duration get reverseTransitionDuration => const Duration(milliseconds: 320);
+
+  /// The sheet closes downward. A horizontal back-swipe would fight that
+  /// drag and pop the route out from the side.
+  @override
+  bool get popGestureEnabled => false;
 
   @override
   Widget buildTransitions(
@@ -146,33 +210,34 @@ class SheetPageRoute<T> extends MaterialPageRoute<T> {
     Animation<double> animation,
     Animation<double> secondaryAnimation,
     Widget child,
-  ) => RecedeTransition(
-    animation: secondaryAnimation,
-    child: AnimatedBuilder(
-      animation: animation,
-      child: child,
-      builder: (context, child) {
-        final t = Motion.decelerate.transform(animation.value);
-        final hidden = 1 - t;
-        return FractionalTranslation(
-          translation: Offset(0, hidden * 0.9),
-          child: Transform(
-            alignment: Alignment.bottomCenter,
-            transform: Motion.perspective()
-              ..rotateX(-hidden * 0.45)
-              ..scaleByDouble(1 - hidden * 0.1, 1 - hidden * 0.1, 1, 1),
+  ) {
+    if (Motion.reduced(context)) {
+      return FadeTransition(opacity: animation, child: child);
+    }
+    return RecedeTransition(
+      animation: secondaryAnimation,
+      child: AnimatedBuilder(
+        animation: animation,
+        child: child,
+        builder: (context, child) {
+          final t = followFinger
+              ? animation.value.clamp(0.0, 1.0)
+              : Motion.t(animation);
+          final hidden = 1 - t;
+          return FractionalTranslation(
+            translation: Offset(0, hidden),
             child: ClipRRect(
               borderRadius: BorderRadius.vertical(
-                top: Radius.circular(32 * hidden),
+                top: Radius.circular(28 * hidden),
               ),
-              clipBehavior: hidden == 0 ? Clip.none : Clip.antiAlias,
-              child: Opacity(opacity: (t * 2).clamp(0.0, 1.0), child: child),
+              clipBehavior: hidden == 0 ? Clip.none : Clip.hardEdge,
+              child: child,
             ),
-          ),
-        );
-      },
-    ),
-  );
+          );
+        },
+      ),
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -221,11 +286,8 @@ class _PressableState extends State<Pressable>
     _c.animateTo(1, duration: Motion.fast, curve: Curves.easeOutCubic);
   }
 
-  void _up([Object? _]) => _c.animateTo(
-    0,
-    duration: const Duration(milliseconds: 520),
-    curve: Curves.easeOutBack,
-  );
+  void _up([Object? _]) =>
+      _c.animateTo(0, duration: Motion.medium, curve: Curves.easeOutCubic);
 
   @override
   void dispose() {
@@ -271,8 +333,8 @@ class Entrance extends StatefulWidget {
     super.key,
     required this.child,
     this.index = 0,
-    this.offset = 28,
-    this.duration = const Duration(milliseconds: 560),
+    this.offset = 16,
+    this.duration = const Duration(milliseconds: 420),
   });
 
   final Widget child;
@@ -293,10 +355,10 @@ class _EntranceState extends State<Entrance>
   void initState() {
     super.initState();
     final i = widget.index;
-    if (i <= 0 || i > 12) {
+    if (i <= 0 || i > 8) {
       _c.forward();
     } else {
-      _delay = Timer(Duration(milliseconds: 45 * i), _c.forward);
+      _delay = Timer(Duration(milliseconds: 28 * i), _c.forward);
     }
   }
 
@@ -318,14 +380,11 @@ class _EntranceState extends State<Entrance>
     animation: _c,
     child: widget.child,
     builder: (context, child) {
-      final t = Motion.decelerate.transform(_c.value);
+      final t = Curves.easeOutCubic.transform(_c.value);
       return Opacity(
-        opacity: Curves.easeOut.transform(_c.value),
-        child: Transform(
-          alignment: Alignment.topCenter,
-          transform: Motion.perspective()
-            ..translateByDouble(0, (1 - t) * widget.offset, 0, 1)
-            ..rotateX((1 - t) * 0.35),
+        opacity: t,
+        child: Transform.translate(
+          offset: Offset(0, (1 - t) * widget.offset),
           child: child,
         ),
       );

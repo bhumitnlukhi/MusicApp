@@ -257,7 +257,7 @@ class _LyricsBodyState extends State<_LyricsBody> {
                       scale: i == active ? 1.06 : 1,
                       alignment: Alignment.centerLeft,
                       duration: const Duration(milliseconds: 420),
-                      curve: Curves.easeOutBack,
+                      curve: Curves.easeOutCubic,
                       child: AnimatedDefaultTextStyle(
                         duration: Motion.medium,
                         style: AppText.mono(
