@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
 
 import '../../core/theme/app_theme.dart';
+import '../../recommendation/controller.dart';
 import '../widgets/common.dart';
 import '../widgets/motion.dart';
 
@@ -74,6 +76,8 @@ class PrivacyPolicyScreen extends StatelessWidget {
                             style: AppText.mono(11, color: p.muted),
                           ),
                         ),
+                        const SizedBox(height: 20),
+                        const _RecommendationControls(),
                         const SizedBox(height: 20),
                       ],
                     ),
@@ -379,7 +383,9 @@ class PrivacyPolicyScreen extends StatelessWidget {
                               decoration: BoxDecoration(
                                 color: p.isDark
                                     ? AppColors.inkBorder.withValues(alpha: 0.4)
-                                    : AppColors.paperBorder.withValues(alpha: 0.35),
+                                    : AppColors.paperBorder.withValues(
+                                        alpha: 0.35,
+                                      ),
                                 borderRadius: BorderRadius.circular(12),
                                 border: Border.all(color: p.border),
                               ),
@@ -521,6 +527,63 @@ class _SectionCard extends StatelessWidget {
 }
 
 /// Top 3 Pillar Tiles
+/// Local controls for recommendation history. Nothing here leaves the device.
+class _RecommendationControls extends StatelessWidget {
+  const _RecommendationControls();
+
+  @override
+  Widget build(BuildContext context) {
+    final rec = context.watch<RecommendationController>();
+    final p = context.palette;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      decoration: BoxDecoration(
+        color: p.surface,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: p.border),
+      ),
+      child: Column(
+        children: [
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(
+              'Personalized recommendations',
+              style: AppText.ui(13, color: p.fg),
+            ),
+            value: rec.personalization,
+            onChanged: rec.setPersonalization,
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(
+              'Autoplay similar songs',
+              style: AppText.ui(13, color: p.fg),
+            ),
+            value: rec.autoplay,
+            onChanged: rec.setAutoplay,
+          ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              onPressed: () async {
+                await rec.reset();
+                if (context.mounted) {
+                  showSnack(context, 'Recommendation history cleared');
+                }
+              },
+              child: Text(
+                'Reset recommendations',
+                style: AppText.ui(13, color: p.fg),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _PillarTile extends StatelessWidget {
   const _PillarTile({
     required this.icon,
@@ -660,7 +723,10 @@ class _BulletPoint extends StatelessWidget {
                     text: '$title: ',
                     style: const TextStyle(fontWeight: FontWeight.w600),
                   ),
-                  TextSpan(text: desc, style: TextStyle(color: p.muted)),
+                  TextSpan(
+                    text: desc,
+                    style: TextStyle(color: p.muted),
+                  ),
                 ],
               ),
             ),
@@ -704,11 +770,7 @@ class _PermissionRow extends StatelessWidget {
               ),
               child: Text(
                 code,
-                style: AppText.mono(
-                  10.5,
-                  weight: FontWeight.w600,
-                  color: p.fg,
-                ),
+                style: AppText.mono(10.5, weight: FontWeight.w600, color: p.fg),
               ),
             ),
             const SizedBox(height: 4),

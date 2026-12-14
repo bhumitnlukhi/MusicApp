@@ -268,6 +268,9 @@ class CloudMediaRepository implements MusicRepository {
       artistId: artistId,
       playCount: playCount,
       fetchedAt: DateTime.now(),
+      language: _optional(json['language']),
+      year: _optional(json['year']),
+      music: _optional(json['music']),
     );
   }
 
@@ -330,7 +333,16 @@ class CloudMediaRepository implements MusicRepository {
       artistId: artistId,
       playCount: playCount,
       fetchedAt: DateTime.now(),
+      language: _optional(json['language'] ?? more['language']),
+      year: _optional(json['year'] ?? more['year']),
+      music: _optional(json['music'] ?? more['music']),
     );
+  }
+
+  static String? _optional(Object? value) {
+    final text = value?.toString().trim() ?? '';
+    if (text.isEmpty || text == 'null') return null;
+    return _clean(text);
   }
 
   /// Re-issues stream urls for songs saved in history, likes, and playlists.

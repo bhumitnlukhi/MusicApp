@@ -20,6 +20,7 @@ A music streaming app built with Flutter, with a bold editorial design: ink-blac
 - **Background playback** with lock-screen / notification controls (Android and iOS)
 - **Per-song color theme**: the accent and background colors are taken from each song's album art and fade in smoothly
 - Library data is **saved on the device** (liked songs, playlists, followed artists, saved albums, recently played)
+- **For You** ranks songs from on-device listening signals. Autoplay can append similar songs when the queue is nearly finished. Personalization and recommendation history can be turned off or reset from the Privacy Policy screen.
 
 ## Screens
 
@@ -107,7 +108,8 @@ lib/
 ├── state/                        # ChangeNotifiers (provider)
 │   ├── player_controller.dart    # just_audio player + queue, shuffle, repeat
 │   ├── library_controller.dart   # Likes, playlists, follows → shared_preferences
-│   └── accent_controller.dart    # Picks each song's colors from its album art
+│   ├── accent_controller.dart    # Picks each song's colors from its album art
+│   └── recommendation/          # On-device hybrid recommender
 └── ui/
     ├── navigation.dart           # All screen-to-screen navigation
     ├── screens/                  # One file per screen
@@ -126,6 +128,14 @@ test/
 - **Theming:** each screen is wrapped in `ThemedScreen(dark: true/false)`. Read colors with `context.palette` (`bg`, `fg`, `muted`, `surface`, `border`, `accent`, `accentDeep`).
 
 ---
+
+## Recommendations
+
+The recommender runs on the phone. It uses likes, follows, playlists, recently played songs, skips, completions, and searches. The catalog supplies title, artist, album, language, year, composer, duration, and play count. It does not supply BPM, energy, danceability, or audio embeddings, and the app does not invent those.
+
+Because there is no shared listener graph, collaborative filtering is item-to-item co-listening on this device, not a multi-user model. Next-song prediction is a session transition table. A GRU or learning-to-rank model is not trained here: one device does not produce enough labelled transitions.
+
+For You and autoplay fall back to the existing catalog searches when history is empty or a search fails. Ranking 400 in-memory candidates is covered by a unit test with a 300 ms budget. That test measures the ranker only, not network search.
 
 ## Design system
 

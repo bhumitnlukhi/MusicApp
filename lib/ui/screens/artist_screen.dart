@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/models.dart';
 import '../../data/music_repository.dart';
+import '../../recommendation/controller.dart';
 import '../../state/library_controller.dart';
 import '../../state/player_controller.dart';
 import '../navigation.dart';
@@ -197,7 +198,17 @@ class _ArtistBodyState extends State<_ArtistBody> {
                 Semantics(
                   button: true,
                   child: Pressable(
-                    onTap: () => library.toggleFollow(artist.summary),
+                    onTap: () {
+                      final wasFollowing = library.isFollowing(
+                        artist.summary.id,
+                      );
+                      library.toggleFollow(artist.summary);
+                      if (!wasFollowing) {
+                        context.read<RecommendationController>().noteFollowed(
+                          artist.summary,
+                        );
+                      }
+                    },
                     scale: 0.92,
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 380),

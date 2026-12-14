@@ -11,6 +11,7 @@ import 'data/music_repository.dart';
 import 'state/accent_controller.dart';
 import 'state/library_controller.dart';
 import 'state/local_audio_controller.dart';
+import 'recommendation/controller.dart';
 import 'state/player_controller.dart';
 import 'ui/screens/home_shell.dart';
 import 'ui/screens/onboarding_screen.dart';
@@ -40,6 +41,13 @@ Future<void> main() async {
             onTrackStarted: library.addRecent,
             refreshTracks: context.read<MusicRepository>().refreshTracks,
           ),
+        ),
+        ChangeNotifierProvider(
+          create: (context) => RecommendationController(
+            repository: context.read<MusicRepository>(),
+            library: library,
+            player: context.read<PlayerController>(),
+          )..start(),
         ),
         ChangeNotifierProvider(
           create: (_) => LocalAudioController()..checkAndLoad(),

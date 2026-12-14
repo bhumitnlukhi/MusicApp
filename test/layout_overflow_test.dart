@@ -8,6 +8,7 @@ import 'package:music_app/data/models.dart';
 import 'package:music_app/data/music_repository.dart';
 import 'package:music_app/data/catalog.dart';
 import 'package:music_app/main.dart';
+import 'package:music_app/recommendation/controller.dart';
 import 'package:music_app/state/accent_controller.dart';
 import 'package:music_app/state/library_controller.dart';
 import 'package:music_app/state/player_controller.dart';
@@ -175,6 +176,13 @@ Future<void> _pumpApp(
         Provider<LyricsRepository>(create: (_) => _FakeLyrics()),
         ChangeNotifierProvider.value(value: library),
         ChangeNotifierProvider<PlayerController>.value(value: player),
+        ChangeNotifierProvider(
+          create: (_) => RecommendationController(
+            repository: _FakeRepo(),
+            library: library,
+            player: player,
+          )..start(),
+        ),
         ChangeNotifierProvider(
           create: (context) =>
               AccentController(context.read<PlayerController>()),

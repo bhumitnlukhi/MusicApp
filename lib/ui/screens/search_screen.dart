@@ -7,6 +7,7 @@ import '../../core/theme/app_theme.dart';
 import '../../data/catalog.dart';
 import '../../data/models.dart';
 import '../../data/music_repository.dart';
+import '../../recommendation/controller.dart';
 import '../../state/player_controller.dart';
 import '../navigation.dart';
 import '../widgets/common.dart';
@@ -263,6 +264,7 @@ class _SearchResults extends StatelessWidget {
       ).wait,
       builder: (context, results) {
         final (tracks, artists, albums) = results;
+        context.read<RecommendationController>().recordSearch(query);
         if (tracks.isEmpty && artists.isEmpty && albums.isEmpty) {
           return MessageView(
             icon: Icons.search_off_rounded,
@@ -348,10 +350,16 @@ class _SearchResults extends StatelessWidget {
                   index: i,
                   child: TrackTile(
                     track: tracks[i],
-                    onTap: () => context.read<PlayerController>().playTracks(
-                      tracks,
-                      index: i,
-                    ),
+                    onTap: () {
+                      context.read<RecommendationController>().recordSearchPlay(
+                        tracks[i],
+                        query,
+                      );
+                      context.read<PlayerController>().playTracks(
+                        tracks,
+                        index: i,
+                      );
+                    },
                   ),
                 ),
             ],

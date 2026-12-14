@@ -8,6 +8,7 @@ import '../../data/catalog.dart';
 import '../../data/models.dart';
 import '../../data/music_repository.dart';
 import '../../state/library_controller.dart';
+import '../../recommendation/controller.dart';
 import '../../state/player_controller.dart';
 import '../navigation.dart';
 import '../widgets/common.dart';
@@ -634,7 +635,19 @@ class _FilteredTracks extends StatelessWidget {
   Widget build(BuildContext context) {
     final repo = context.read<MusicRepository>();
     return AsyncView<List<Track>>(
-      load: () => repo.mixTracks(mix),
+      load: () async {
+        if (mix.id == 'for-you') {
+          try {
+            final tracks = await context
+                .read<RecommendationController>()
+                .forYou();
+            if (tracks.isNotEmpty) return tracks;
+          } catch (_) {
+            // Fall back to the existing mix if recommendations fail.
+          }
+        }
+        return repo.mixTracks(mix);
+      },
       builder: (context, tracks) {
         final player = context.read<PlayerController>();
         return Column(

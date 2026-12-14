@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/models.dart';
 import '../../state/library_controller.dart';
+import '../../recommendation/controller.dart';
 import '../../state/player_controller.dart';
 import '../navigation.dart';
 import 'common.dart';
@@ -245,6 +246,13 @@ Future<void> showTrackActions(
               'Add to playlist',
               () => showAddToPlaylist(screen, track),
             ),
+            action(
+              Icons.thumb_down_alt_outlined,
+              'Not interested',
+              () => screen.read<RecommendationController>().markNotInterested(
+                track,
+              ),
+            ),
             if (onRemove != null)
               action(
                 Icons.remove_circle_outline_rounded,
@@ -277,6 +285,7 @@ Future<void> showAddToPlaylist(BuildContext context, Track track) {
 
   void add(String playlistId, String name) {
     final added = library.addToPlaylist(playlistId, track);
+    if (added) screen.read<RecommendationController>().noteSaved(track);
     showSnack(screen, added ? 'Added to $name' : 'Already in $name');
   }
 

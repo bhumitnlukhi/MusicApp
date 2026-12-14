@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/theme/app_theme.dart';
+import '../../recommendation/controller.dart';
 import '../../state/player_controller.dart';
 import '../widgets/common.dart';
 import '../widgets/mini_player.dart';
@@ -36,6 +37,8 @@ class _HomeShellState extends State<HomeShell> {
     _errorSub = context.read<PlayerController>().errors.listen((message) {
       if (mounted) showSnack(context, message);
     });
+    // Bind autoplay even before the user opens For You.
+    context.read<RecommendationController>();
   }
 
   @override

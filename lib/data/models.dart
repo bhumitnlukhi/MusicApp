@@ -16,6 +16,9 @@ class Track {
     this.artistId,
     this.playCount,
     this.fetchedAt,
+    this.language,
+    this.year,
+    this.music,
   });
 
   final String id;
@@ -35,6 +38,16 @@ class Track {
   /// keep the url, which expires, so playback refreshes anything older than
   /// [_freshFor].
   final DateTime? fetchedAt;
+
+  /// Language reported by the catalog, when the source provides one.
+  /// Null means unknown — recommenders must not invent a language.
+  final String? language;
+
+  /// Release year from the catalog, when present.
+  final String? year;
+
+  /// Composer / music credit from the catalog, when present.
+  final String? music;
 
   static const _freshFor = Duration(minutes: 30);
 
@@ -60,6 +73,9 @@ class Track {
     'artistId': artistId,
     'playCount': playCount,
     'fetchedAt': fetchedAt?.millisecondsSinceEpoch,
+    'language': language,
+    'year': year,
+    'music': music,
   };
 
   factory Track.fromJson(Map<String, dynamic> json) => Track(
@@ -76,6 +92,9 @@ class Track {
     fetchedAt: json['fetchedAt'] is int
         ? DateTime.fromMillisecondsSinceEpoch(json['fetchedAt'] as int)
         : null,
+    language: json['language'] as String?,
+    year: json['year'] as String?,
+    music: json['music'] as String?,
   );
 }
 
