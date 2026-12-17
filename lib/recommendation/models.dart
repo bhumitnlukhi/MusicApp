@@ -35,6 +35,7 @@ class RecEvent {
     this.positionMs,
     this.durationMs,
     this.source,
+    this.language,
   });
 
   final String id;
@@ -49,6 +50,10 @@ class RecEvent {
   final int? durationMs;
   final String? source;
 
+  /// Catalog language of the song, when it had one. Lets taste learn which
+  /// languages are listened to without looking every track up again.
+  final String? language;
+
   Map<String, dynamic> toJson() => {
     'id': id,
     'type': type.name,
@@ -61,6 +66,7 @@ class RecEvent {
     'positionMs': positionMs,
     'durationMs': durationMs,
     'source': source,
+    'language': language,
   };
 
   factory RecEvent.fromJson(Map<String, dynamic> json) => RecEvent(
@@ -78,6 +84,7 @@ class RecEvent {
     positionMs: json['positionMs'] as int?,
     durationMs: json['durationMs'] as int?,
     source: json['source'] as String?,
+    language: json['language'] as String?,
   );
 }
 
@@ -114,8 +121,9 @@ class RankedTrack {
   final Set<String> sources;
 }
 
-/// Starting rank weights. They sum to 1. Sequential compatibility is applied
-/// as a separate next-song term because the catalog has no audio model.
+/// Starting rank weights. Only their ratios matter, since ranking compares
+/// scores against each other. Sequential compatibility is a separate next-song
+/// term because the catalog has no audio model.
 class RankWeights {
   const RankWeights({
     this.longTerm = 0.25,
@@ -127,6 +135,8 @@ class RankWeights {
     this.freshness = 0.05,
     this.context = 0.05,
     this.sequential = 0.08,
+    this.relevance = 0.22,
+    this.language = 0.10,
   });
 
   final double longTerm;
@@ -138,6 +148,13 @@ class RankWeights {
   final double freshness;
   final double context;
   final double sequential;
+
+  /// How strongly the catalog's own similarity/radio ranking vouched for the
+  /// song (stations, "more like this"). Plain search hits score low here.
+  final double relevance;
+
+  /// Fit with the listener's languages.
+  final double language;
 }
 
 class TasteSnapshot {

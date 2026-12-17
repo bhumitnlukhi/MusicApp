@@ -16,4 +16,29 @@ abstract class MusicRepository {
   /// Fresh copies of [tracks]. Sources with expiring stream urls override
   /// this; everyone else plays [tracks] as they are.
   Future<List<Track>> refreshTracks(List<Track> tracks) async => tracks;
+
+  /// Catalog home content for [languages] (most important first). Sources
+  /// without a home feed return an empty one.
+  Future<HomeFeed> homeFeed(List<String> languages);
+
+  /// Editorial playlist (chart, editor pick) with its songs.
+  Future<PlaylistDetails> catalogPlaylist(String id, {List<String>? languages});
+
+  /// Songs the catalog itself considers similar to [seed].
+  Future<List<Track>> similarTracks(Track seed, {int limit = 20});
+
+  /// A radio queue grown from [seeds]. Sources without radio return nothing
+  /// and callers fall back to search.
+  Future<List<Track>> stationTracks(
+    List<Track> seeds, {
+    String? language,
+    int limit = 20,
+  });
+
+  /// Songs in the style of [artistName], in [language] when the source can.
+  Future<List<Track>> artistStation(
+    String artistName, {
+    String? language,
+    int limit = 20,
+  });
 }

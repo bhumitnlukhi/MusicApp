@@ -7,6 +7,7 @@ import '../../core/theme/app_theme.dart';
 import '../../data/catalog.dart';
 import '../../data/models.dart';
 import '../../data/music_repository.dart';
+import '../../state/home_controller.dart';
 import '../../state/library_controller.dart';
 import '../../state/player_controller.dart';
 import '../widgets/common.dart';
@@ -33,6 +34,12 @@ class AlbumSource extends CollectionSource {
 class PlaylistSource extends CollectionSource {
   const PlaylistSource(this.playlistId);
   final String playlistId;
+}
+
+/// An editorial playlist from the catalog (a chart or an editor's pick).
+class CatalogPlaylistSource extends CollectionSource {
+  const CatalogPlaylistSource(this.playlist);
+  final PlaylistSummary playlist;
 }
 
 class LikedSource extends CollectionSource {
@@ -116,6 +123,26 @@ class CollectionScreen extends StatelessWidget {
                 ),
               ),
             ),
+            CatalogPlaylistSource(:final playlist) =>
+              AsyncView<PlaylistDetails>(
+                load: () => context.read<MusicRepository>().catalogPlaylist(
+                  playlist.id,
+                  languages: context.read<HomeController>().languages,
+                ),
+                builder: (_, details) => _CollectionBody(
+                  showBack: !embedded,
+                  data: _CollectionData(
+                    title: details.summary.title.isEmpty
+                        ? playlist.title
+                        : details.summary.title,
+                    subtitle: 'Playlist  •  ${details.tracks.length} songs',
+                    coverUrl: details.summary.imageUrl.isEmpty
+                        ? playlist.imageUrl
+                        : details.summary.imageUrl,
+                    tracks: details.tracks,
+                  ),
+                ),
+              ),
             PlaylistSource(:final playlistId) => Consumer<LibraryController>(
               builder: (context, library, _) {
                 final playlist = library.playlist(playlistId);

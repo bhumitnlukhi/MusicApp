@@ -179,6 +179,109 @@ class AlbumDetails {
   final List<Track> tracks;
 }
 
+/// An editorial playlist from the catalog (charts, editor picks). Not the
+/// same thing as a [UserPlaylist].
+class PlaylistSummary {
+  const PlaylistSummary({
+    required this.id,
+    required this.title,
+    required this.imageUrl,
+    this.subtitle = '',
+    this.count,
+  });
+
+  final String id;
+  final String title;
+  final String imageUrl;
+  final String subtitle;
+  final int? count;
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'title': title,
+    'imageUrl': imageUrl,
+    'subtitle': subtitle,
+    'count': count,
+  };
+
+  factory PlaylistSummary.fromJson(Map<String, dynamic> json) =>
+      PlaylistSummary(
+        id: json['id'] as String,
+        title: json['title'] as String,
+        imageUrl: json['imageUrl'] as String? ?? '',
+        subtitle: json['subtitle'] as String? ?? '',
+        count: json['count'] as int?,
+      );
+}
+
+class PlaylistDetails {
+  const PlaylistDetails({required this.summary, required this.tracks});
+
+  final PlaylistSummary summary;
+  final List<Track> tracks;
+}
+
+/// Catalog home content for a set of languages. Every list can be empty.
+class HomeFeed {
+  const HomeFeed({
+    required this.languages,
+    required this.fetchedAt,
+    this.tracks = const [],
+    this.albums = const [],
+    this.charts = const [],
+    this.playlists = const [],
+    this.artists = const [],
+  });
+
+  /// Languages the feed was requested for, most important first.
+  final List<String> languages;
+  final DateTime fetchedAt;
+
+  /// Trending and new songs.
+  final List<Track> tracks;
+  final List<AlbumSummary> albums;
+  final List<PlaylistSummary> charts;
+  final List<PlaylistSummary> playlists;
+  final List<ArtistSummary> artists;
+
+  bool get isEmpty =>
+      tracks.isEmpty &&
+      albums.isEmpty &&
+      charts.isEmpty &&
+      playlists.isEmpty &&
+      artists.isEmpty;
+
+  Map<String, dynamic> toJson() => {
+    'languages': languages,
+    'fetchedAt': fetchedAt.millisecondsSinceEpoch,
+    'tracks': tracks.map((t) => t.toJson()).toList(),
+    'albums': albums.map((a) => a.toJson()).toList(),
+    'charts': charts.map((p) => p.toJson()).toList(),
+    'playlists': playlists.map((p) => p.toJson()).toList(),
+    'artists': artists.map((a) => a.toJson()).toList(),
+  };
+
+  factory HomeFeed.fromJson(Map<String, dynamic> json) {
+    List<T> list<T>(String key, T Function(Map<String, dynamic>) f) => [
+      for (final item in (json[key] as List? ?? const []))
+        f(item as Map<String, dynamic>),
+    ];
+    return HomeFeed(
+      languages: [
+        for (final l in (json['languages'] as List? ?? const [])) l as String,
+      ],
+      fetchedAt: DateTime.fromMillisecondsSinceEpoch(
+        json['fetchedAt'] as int? ?? 0,
+      ),
+      tracks: list('tracks', Track.fromJson),
+      albums: list('albums', AlbumSummary.fromJson),
+      charts: list('charts', PlaylistSummary.fromJson),
+      playlists: list('playlists', PlaylistSummary.fromJson),
+      artists: list('artists', ArtistSummary.fromJson),
+    );
+  }
+}
+
 /// A curated playlist built from a few search queries whose results are
 /// interleaved. Mix search mostly matches song titles and artist names.
 class Mix {
@@ -187,12 +290,16 @@ class Mix {
     required this.title,
     required this.queries,
     this.subtitle = '',
+    this.language,
   });
 
   final String id;
   final String title;
   final List<String> queries;
   final String subtitle;
+
+  /// When set, songs the catalog tags with a different language are dropped.
+  final String? language;
 }
 
 class UserPlaylist {

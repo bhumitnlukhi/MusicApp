@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/models.dart';
 import '../data/music_repository.dart';
+import '../personalization/personalization_controller.dart';
 import '../state/library_controller.dart';
 import '../state/player_controller.dart';
 import 'engine.dart';
@@ -21,11 +22,21 @@ class RecommendationController extends ChangeNotifier {
     required this.repository,
     required this.library,
     required this.player,
-  }) : engine = RecommendationEngine(repository: repository, library: library);
+    this.languageSettings,
+  }) : engine = RecommendationEngine(repository: repository, library: library) {
+    // Languages feed the engine; what is played feeds the languages back.
+    final settings = languageSettings;
+    if (settings != null) {
+      engine.languages = () => settings.languages;
+      settings.history = engine.languageHistory;
+      settings.addListener(engine.clearCache);
+    }
+  }
 
   final MusicRepository repository;
   final LibraryController library;
   final PlayerController player;
+  final PersonalizationController? languageSettings;
   final RecommendationEngine engine;
 
   static const _kEvents = 'rec_events';
@@ -54,13 +65,15 @@ class RecommendationController extends ChangeNotifier {
   bool _completedCurrent = false;
   bool _filling = false;
   Timer? _flush;
-  bool _started = false;
 
   List<RecEvent> get events => List.unmodifiable(_events);
 
-  Future<void> start() async {
-    if (_started) return;
-    _started = true;
+  Future<void>? _starting;
+
+  /// Safe to call from several places; they all wait for the same load.
+  Future<void> start() => _starting ??= _start();
+
+  Future<void> _start() async {
     _prefs = await SharedPreferences.getInstance();
     personalization = _prefs!.getBool(_kPersonalization) ?? true;
     autoplay = _prefs!.getBool(_kAutoplay) ?? true;
@@ -115,6 +128,26 @@ class RecommendationController extends ChangeNotifier {
     final q = query.trim();
     if (q.isEmpty) return;
     _add(RecEventType.searchPerformed, query: q, source: 'search');
+  }
+
+  /// The listener's latest distinct searches, newest first.
+  List<String> recentSearches({
+    int limit = 3,
+    Duration within = const Duration(days: 14),
+  }) {
+    final cutoff = DateTime.now().subtract(within);
+    final seen = <String>{};
+    final out = <String>[];
+    for (final e in _events.reversed) {
+      if (e.type != RecEventType.searchPerformed || e.at.isBefore(cutoff)) {
+        continue;
+      }
+      final q = (e.query ?? '').trim();
+      if (q.length < 3 || !seen.add(q.toLowerCase())) continue;
+      out.add(q);
+      if (out.length >= limit) break;
+    }
+    return out;
   }
 
   void recordSearchPlay(Track track, String query) {
@@ -313,13 +346,21 @@ class RecommendationController extends ChangeNotifier {
     _filling = true;
     try {
       final seed = player.current!;
-      final next = await radio(seed, limit: 8);
-      final queued = {for (final t in player.queue) t.id};
+      final next = await radio(seed, limit: 10);
+      // The player may have moved on while the request was running.
+      if (player.current?.id != seed.id) return;
+      final queue = player.queue;
+      final queued = {for (final t in queue) t.id};
+      var added = 0;
       for (final track in next) {
+        if (added >= 8) break;
         if (queued.contains(track.id)) continue;
         if (engine.blockedTracks.contains(track.id)) continue;
+        // Same song under another title ("(From …)" versions) is a repeat.
+        if (queue.any((q) => sameRecording(q, track))) continue;
         await player.addToQueue(track);
         queued.add(track.id);
+        added++;
       }
     } catch (e) {
       debugPrint('Autoplay fill failed: $e');
@@ -398,6 +439,7 @@ class RecommendationController extends ChangeNotifier {
         positionMs: positionMs,
         durationMs: durationMs ?? track?.duration.inMilliseconds,
         source: source,
+        language: track?.language?.toLowerCase(),
       ),
     );
     if (_events.length > _maxEvents) {

@@ -51,21 +51,32 @@ class CloudMediaRepository implements MusicRepository {
     return future;
   }
 
+  /// [languages] go in the `L` cookie, which is how the catalog localizes
+  /// home content. [ctx] overrides the client context: the recommendation
+  /// and radio endpoints only answer to `android`.
   Future<Map<String, dynamic>> _request({
     required String call,
     bool isAPIv4 = false,
     Map<String, dynamic>? queryParameters,
+    List<String>? languages,
+    String? ctx,
   }) async {
+    final cookieLanguages = (languages == null || languages.isEmpty)
+        ? 'english'
+        : languages.join(',');
     final res = await _dio.get<dynamic>(
       '',
       queryParameters: {
         if (isAPIv4) 'api_version': 4,
         '__call': call,
+        'ctx': ?ctx,
         ...?queryParameters,
       },
       options: Options(
         responseType: ResponseType.plain,
-        headers: {'cookie': 'L=english; gdpr_acceptance=true; DL=english'},
+        headers: {
+          'cookie': 'L=$cookieLanguages; gdpr_acceptance=true; DL=english',
+        },
       ),
     );
 
@@ -78,20 +89,243 @@ class CloudMediaRepository implements MusicRepository {
     return <String, dynamic>{};
   }
 
+  // ---- personalization endpoints -------------------------------------------
+
+  @override
+  Future<HomeFeed> homeFeed(List<String> languages) async {
+    final res = await _request(
+      call: 'webapi.getLaunchData',
+      isAPIv4: true,
+      languages: languages,
+    );
+
+    Iterable<Map<String, dynamic>> items(String key) {
+      final value = res[key];
+      if (value is! List) return const [];
+      return value.whereType<Map>().map((m) => Map<String, dynamic>.from(m));
+    }
+
+    final tracks = <Track>[];
+    final albums = <AlbumSummary>[];
+    final charts = <PlaylistSummary>[];
+    final playlists = <PlaylistSummary>[];
+    final seenTracks = <String>{};
+    final seenAlbums = <String>{};
+    final seenLists = <String>{};
+
+    void take(
+      Map<String, dynamic> item, {
+      required List<PlaylistSummary> into,
+    }) {
+      switch (item['type']?.toString()) {
+        case 'song':
+          final track = _mapTrackFromMoreInfo(item);
+          if (track != null &&
+              track.id.isNotEmpty &&
+              seenTracks.add(track.id)) {
+            tracks.add(track);
+          }
+        case 'album':
+          final album = _mapAlbumSummary(item);
+          if (album.id.isNotEmpty && seenAlbums.add(album.id)) {
+            albums.add(album);
+          }
+        case 'playlist':
+          final list = _mapPlaylistSummary(item);
+          if (list.id.isNotEmpty && seenLists.add(list.id)) into.add(list);
+      }
+    }
+
+    for (final item in items('new_trending')) {
+      take(item, into: playlists);
+    }
+    for (final item in items('new_albums')) {
+      take(item, into: playlists);
+    }
+    for (final item in items('charts')) {
+      take(item, into: charts);
+    }
+    for (final item in items('top_playlists')) {
+      take(item, into: playlists);
+    }
+
+    final artists = <ArtistSummary>[];
+    final seenArtists = <String>{};
+    for (final item in items('artist_recos')) {
+      // Artist stations carry the artist's name in `title`.
+      final artist = _mapArtistSummary({
+        ...item,
+        'name': item['name'] ?? item['title'],
+      });
+      if (artist.id.isNotEmpty &&
+          artist.name.isNotEmpty &&
+          seenArtists.add(artist.id)) {
+        artists.add(artist);
+      }
+    }
+
+    return HomeFeed(
+      languages: languages,
+      fetchedAt: DateTime.now(),
+      tracks: tracks,
+      albums: albums,
+      charts: charts,
+      playlists: playlists,
+      artists: artists,
+    );
+  }
+
+  @override
+  Future<PlaylistDetails> catalogPlaylist(
+    String id, {
+    List<String>? languages,
+  }) => _cached('playlist:$id', () async {
+    final res = await _request(
+      call: 'playlist.getDetails',
+      isAPIv4: true,
+      languages: languages,
+      queryParameters: {'listid': id, 'p': 0, 'n': 100},
+    );
+    final rawList = res['list'];
+    final tracks = rawList is List
+        ? rawList
+              .whereType<Map>()
+              .map((m) => Map<String, dynamic>.from(m))
+              .map(
+                (m) => m.containsKey('more_info')
+                    ? _mapTrackFromMoreInfo(m)
+                    : _mapTrack(m),
+              )
+              .whereType<Track>()
+              .toList()
+        : <Track>[];
+    final summary = _mapPlaylistSummary({
+      ...res,
+      'id': res['id'] ?? id,
+      'count': res['list_count'] ?? tracks.length,
+    });
+    return PlaylistDetails(summary: summary, tracks: tracks);
+  });
+
+  @override
+  Future<List<Track>> similarTracks(Track seed, {int limit = 20}) async {
+    if (seed.id.isEmpty || seed.id.startsWith('local_')) return const [];
+    final res = await _request(
+      call: 'reco.getreco',
+      ctx: 'android',
+      queryParameters: {'pid': seed.id},
+    );
+    return _tracksFromList(res[seed.id], limit: limit);
+  }
+
+  @override
+  Future<List<Track>> stationTracks(
+    List<Track> seeds, {
+    String? language,
+    int limit = 20,
+  }) async {
+    final ids = {
+      for (final t in seeds)
+        if (t.id.isNotEmpty && !t.id.startsWith('local_')) t.id,
+    }.take(5).toList();
+    if (ids.isEmpty) return const [];
+    final created = await _request(
+      call: 'webradio.createEntityStation',
+      ctx: 'android',
+      queryParameters: {
+        'entity_id': jsonEncode(ids),
+        'entity_type': 'queue',
+        'language': ?language,
+      },
+    );
+    return _stationSongs(created['stationid'], limit);
+  }
+
+  @override
+  Future<List<Track>> artistStation(
+    String artistName, {
+    String? language,
+    int limit = 20,
+  }) async {
+    final name = artistName.trim();
+    if (name.isEmpty) return const [];
+    final created = await _request(
+      call: 'webradio.createArtistStation',
+      ctx: 'android',
+      queryParameters: {'name': name, 'query': name, 'language': ?language},
+    );
+    return _stationSongs(created['stationid'], limit);
+  }
+
+  Future<List<Track>> _stationSongs(Object? stationId, int limit) async {
+    final id = stationId?.toString() ?? '';
+    if (id.isEmpty) return const [];
+    final res = await _request(
+      call: 'webradio.getSong',
+      ctx: 'android',
+      queryParameters: {'stationid': id, 'k': limit, 'next': 1},
+    );
+    final songs = <Map<String, dynamic>>[];
+    for (final entry in res.entries) {
+      if (entry.key == 'stationid') continue;
+      final value = entry.value;
+      if (value is Map && value['song'] is Map) {
+        songs.add(Map<String, dynamic>.from(value['song'] as Map));
+      }
+    }
+    return _tracksFromList(songs, limit: limit);
+  }
+
+  List<Track> _tracksFromList(Object? raw, {required int limit}) {
+    if (raw is! List) return const [];
+    final seen = <String>{};
+    final out = <Track>[];
+    for (final item in raw.whereType<Map>()) {
+      final json = Map<String, dynamic>.from(item);
+      final track = json.containsKey('more_info') && json['song'] == null
+          ? _mapTrackFromMoreInfo(json)
+          : _mapTrack(json);
+      if (track == null || track.id.isEmpty || !seen.add(track.id)) continue;
+      out.add(track);
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  PlaylistSummary _mapPlaylistSummary(Map<String, dynamic> json) {
+    final count = int.tryParse(
+      (json['count'] ?? json['list_count'] ?? '').toString(),
+    );
+    return PlaylistSummary(
+      id: json['id']?.toString() ?? '',
+      title: _clean(json['title']?.toString() ?? ''),
+      imageUrl: _bestImage(json['image']?.toString()),
+      subtitle: _clean(json['subtitle']?.toString() ?? ''),
+      count: count == 0 ? null : count,
+    );
+  }
+
   @override
   Future<List<Track>> searchTracks(String query, {int limit = 20}) =>
       _cached('tracks:$query:$limit', () async {
         final res = await _request(
           call: 'search.getResults',
-          queryParameters: {'q': query, 'p': 0, 'n': limit},
+          queryParameters: {
+            'q': query,
+            'p': 0,
+            'n': limit,
+            'sort': 'popularity',
+            'category': 'best',
+          },
         );
         final results = res['results'];
         if (results is! List) return [];
-        return results
+        final tracks = results
             .whereType<Map<String, dynamic>>()
             .map(_mapTrack)
             .whereType<Track>()
             .toList();
+        return _sortAndRankTracks(tracks, query);
       });
 
   @override
@@ -99,7 +333,13 @@ class CloudMediaRepository implements MusicRepository {
       _cached('artists:$query:$limit', () async {
         final res = await _request(
           call: 'search.getArtistResults',
-          queryParameters: {'q': query, 'p': 0, 'n': limit},
+          queryParameters: {
+            'q': query,
+            'p': 0,
+            'n': limit,
+            'sort': 'popularity',
+            'category': 'best',
+          },
         );
         final results = res['results'];
         if (results is! List) return [];
@@ -114,7 +354,13 @@ class CloudMediaRepository implements MusicRepository {
       _cached('albums:$query:$limit', () async {
         final res = await _request(
           call: 'search.getAlbumResults',
-          queryParameters: {'q': query, 'p': 0, 'n': limit},
+          queryParameters: {
+            'q': query,
+            'p': 0,
+            'n': limit,
+            'sort': 'popularity',
+            'category': 'best',
+          },
         );
         final results = res['results'];
         if (results is! List) return [];
@@ -498,6 +744,39 @@ class CloudMediaRepository implements MusicRepository {
       .replaceAll('&lt;', '<')
       .replaceAll('&gt;', '>')
       .trim();
+
+  List<Track> _sortAndRankTracks(List<Track> tracks, String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty || tracks.isEmpty) return tracks;
+
+    final sorted = List<Track>.from(tracks);
+    sorted.sort((a, b) {
+      final titleA = a.title.toLowerCase();
+      final titleB = b.title.toLowerCase();
+
+      // 1. Exact match priority
+      final exactA = titleA == q ? 1 : 0;
+      final exactB = titleB == q ? 1 : 0;
+      if (exactA != exactB) return exactB.compareTo(exactA);
+
+      // 2. Starts with query priority
+      final startsA = titleA.startsWith(q) ? 1 : 0;
+      final startsB = titleB.startsWith(q) ? 1 : 0;
+      if (startsA != startsB) return startsB.compareTo(startsA);
+
+      // 3. Popularity (playCount) priority
+      final playsA = a.playCount ?? 0;
+      final playsB = b.playCount ?? 0;
+      if (playsA != playsB) return playsB.compareTo(playsA);
+
+      // 4. Substring containment relevance
+      final containsA = titleA.contains(q) ? 1 : 0;
+      final containsB = titleB.contains(q) ? 1 : 0;
+      return containsB.compareTo(containsA);
+    });
+
+    return sorted;
+  }
 }
 
 extension on String {

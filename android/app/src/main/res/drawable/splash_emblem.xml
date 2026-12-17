@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Badge plus its glow and pulse rings, frozen at pulse = 0 so it matches the
+     first frame of the Dart splash. Everything is centered in a 180dp box and
+     stays inside the 192dp circle the Android 12 system splash allows. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Soft lime halo, stands in for the badge's blurred box-shadow. -->
+    <item
+        android:width="176dp"
+        android:height="176dp"
+        android:gravity="center">
+        <shape android:shape="oval">
+            <gradient
+                android:endColor="#00D9F21E"
+                android:gradientRadius="88dp"
+                android:startColor="#66D9F21E"
+                android:type="radial" />
+        </shape>
+    </item>
+    <!-- Pulse ring 1: filled, 15% lime. -->
+    <item
+        android:width="140dp"
+        android:height="140dp"
+        android:gravity="center">
+        <shape android:shape="oval">
+            <solid android:color="#26D9F21E" />
+        </shape>
+    </item>
+    <!-- Pulse ring 2: thin outline, 30% lime. -->
+    <item
+        android:width="120dp"
+        android:height="120dp"
+        android:gravity="center">
+        <shape android:shape="oval">
+            <stroke
+                android:width="1.5dp"
+                android:color="#4DD9F21E" />
+        </shape>
+    </item>
+    <item
+        android:width="104dp"
+        android:height="104dp"
+        android:drawable="@drawable/splash_badge"
+        android:gravity="center" />
+</layer-list>

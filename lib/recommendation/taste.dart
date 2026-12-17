@@ -39,11 +39,26 @@ class TasteBuilder {
       map[key] = (map[key] ?? 0) + amount;
     }
 
+    // Older events predate the language field. Fall back to the library's
+    // copy of the track, which carries the catalog's language tag.
+    final knownLanguage = <String, String>{};
+    for (final track in [
+      ...library.liked,
+      ...library.recent,
+      for (final p in library.playlists) ...p.tracks,
+    ]) {
+      final language = track.language?.toLowerCase() ?? '';
+      if (language.isNotEmpty) knownLanguage[track.id] = language;
+    }
+
     for (final track in library.liked) {
       bump(longArtists, ContentSimilarity.primaryArtist(track), 3);
       if ((track.language ?? '').isNotEmpty) {
         bump(languages, track.language!.toLowerCase(), 2);
       }
+    }
+    for (final track in library.recent) {
+      bump(languages, track.language?.toLowerCase() ?? '', 1);
     }
     for (final artist in library.followedArtists) {
       bump(longArtists, artist.name.toLowerCase(), 2.5);
@@ -87,6 +102,12 @@ class TasteBuilder {
       final delta = positive - negative;
       if (delta == 0 && event.type != RecEventType.searchPerformed) continue;
       interactions++;
+
+      final language = (event.language ?? knownLanguage[event.trackId] ?? '')
+          .toLowerCase();
+      if (language.isNotEmpty && delta != 0) {
+        bump(languages, language, delta * longDecay);
+      }
 
       if (artist.isNotEmpty && delta != 0) {
         bump(longArtists, artist, delta * longDecay);

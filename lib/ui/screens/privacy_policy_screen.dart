@@ -3,7 +3,9 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/theme/app_theme.dart';
+import '../../personalization/personalization_controller.dart';
 import '../../recommendation/controller.dart';
+import '../navigation.dart';
 import '../widgets/common.dart';
 import '../widgets/motion.dart';
 
@@ -72,7 +74,7 @@ class PrivacyPolicyScreen extends StatelessWidget {
                             border: Border.all(color: p.border),
                           ),
                           child: Text(
-                            'Effective: November 2026 • Version 1.0.0',
+                            'Effective: November 2026 • Version 1.1.0',
                             style: AppText.mono(11, color: p.muted),
                           ),
                         ),
@@ -150,7 +152,8 @@ class PrivacyPolicyScreen extends StatelessWidget {
                           ),
                           _BulletPoint(
                             title: 'Location Data',
-                            desc: 'We never request GPS or network location.',
+                            desc:
+                                'Off by default. If you opt in, an approximate location becomes a state name on this device. Coordinates are never stored or sent.',
                           ),
                           _BulletPoint(
                             title: 'Sensory Hardware',
@@ -562,6 +565,16 @@ class _RecommendationControls extends StatelessWidget {
             ),
             value: rec.autoplay,
             onChanged: rec.setAutoplay,
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text('Music languages', style: AppText.ui(13, color: p.fg)),
+            subtitle: Text(
+              context.watch<PersonalizationController>().summary,
+              style: AppText.ui(11.5, color: p.muted),
+            ),
+            trailing: Icon(Icons.chevron_right_rounded, color: p.muted),
+            onTap: context.openLanguages,
           ),
           Align(
             alignment: Alignment.centerLeft,

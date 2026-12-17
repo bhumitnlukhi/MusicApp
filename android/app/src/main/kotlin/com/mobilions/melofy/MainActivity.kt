@@ -4,7 +4,9 @@ import android.Manifest
 import android.content.ContentUris
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
 import android.provider.MediaStore
+import androidx.activity.enableEdgeToEdge
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.ryanheise.audioservice.AudioServiceActivity
@@ -13,11 +15,40 @@ import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : AudioServiceActivity() {
     private val CHANNEL = "com.bestminders.music_app/local_audio"
+    private val WIDGET_CHANNEL = "com.bestminders.music_app/widget"
     private val PERMISSION_REQUEST_CODE = 1001
     private var pendingResult: MethodChannel.Result? = null
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        // Android 12+: the system splash (same emblem as launch_background)
+        // cross-fades into the native launch screen underneath, which in turn
+        // hands off to the Dart splash. Without this the system plays its own
+        // exit animation and the launcher icon can flash.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            splashScreen.setOnExitAnimationListener { splashScreenView ->
+                splashScreenView.animate()
+                    .alpha(0f)
+                    .setDuration(220L)
+                    .withEndAction { splashScreenView.remove() }
+                    .start()
+            }
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, WIDGET_CHANNEL).setMethodCallHandler { call, result ->
+            if (call.method == "updateWidgetState") {
+                val isPlaying = call.argument<Boolean>("isPlaying") ?: false
+                MusicWidgetProvider.updatePlaybackState(applicationContext, isPlaying)
+                result.success(true)
+            } else {
+                result.notImplemented()
+            }
+        }
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {

@@ -1,12 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Native Android Launch Background with Centered App Icon -->
+<!-- Native launch screen: first frame of the Dart splash
+     (lib/ui/screens/splash_screen.dart). Keep the two in sync. -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item>
         <color android:color="#0E0E0E" />
     </item>
-    <item>
-        <bitmap
-            android:gravity="center"
-            android:src="@mipmap/ic_launcher" />
-    </item>
+    <item android:drawable="@drawable/splash_glow" />
+    <item
+        android:width="180dp"
+        android:height="180dp"
+        android:drawable="@drawable/splash_emblem"
+        android:gravity="center" />
+    <item
+        android:height="3dp"
+        android:drawable="@drawable/splash_top_line"
+        android:gravity="top|fill_horizontal" />
 </layer-list>

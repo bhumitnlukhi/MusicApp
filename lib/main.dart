@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 import 'package:provider/provider.dart';
 
@@ -11,19 +12,22 @@ import 'data/music_repository.dart';
 import 'state/accent_controller.dart';
 import 'state/library_controller.dart';
 import 'state/local_audio_controller.dart';
+import 'personalization/personalization_controller.dart';
 import 'recommendation/controller.dart';
+import 'state/home_controller.dart';
 import 'state/player_controller.dart';
-import 'ui/screens/home_shell.dart';
-import 'ui/screens/onboarding_screen.dart';
+import 'ui/screens/splash_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
 
   // Background playback + lock-screen / notification controls.
   await JustAudioBackground.init(
     androidNotificationChannelId: 'com.bestminders.music_app.audio',
     androidNotificationChannelName: 'Playback',
-    androidNotificationOngoing: true,
+    androidNotificationOngoing: false,
   );
 
   final library = await LibraryController.load();
@@ -43,10 +47,25 @@ Future<void> main() async {
           ),
         ),
         ChangeNotifierProvider(
+          lazy: false,
+          create: (_) => PersonalizationController()..start(),
+        ),
+        ChangeNotifierProvider(
           create: (context) => RecommendationController(
             repository: context.read<MusicRepository>(),
             library: library,
             player: context.read<PlayerController>(),
+            languageSettings: context.read<PersonalizationController>(),
+          )..start(),
+        ),
+        // Rebuilt on every app open from the listener's languages and taste.
+        ChangeNotifierProvider(
+          lazy: false,
+          create: (context) => HomeController(
+            repository: context.read<MusicRepository>(),
+            library: library,
+            recommendation: context.read<RecommendationController>(),
+            personalization: context.read<PersonalizationController>(),
           )..start(),
         ),
         ChangeNotifierProvider(
@@ -86,7 +105,8 @@ class MusicApp extends StatelessWidget {
           child: child!,
         );
       },
-      home: showOnboarding ? const OnboardingScreen() : const HomeShell(),
+      // The native launch screen hands off to this splash with no visible jump.
+      home: SplashScreen(showOnboarding: showOnboarding),
     );
   }
 }

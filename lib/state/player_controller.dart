@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 
@@ -12,16 +13,41 @@ import '../data/models.dart';
 /// Queue screen can show and reorder it directly. Shuffle is implemented by
 /// physically reordering the upcoming tracks (and restoring them on toggle
 /// off) rather than just_audio's shuffle mode, so there's one source of truth.
-class PlayerController extends ChangeNotifier {
+class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
   PlayerController({this.onTrackStarted, this.refreshTracks}) {
+    WidgetsBinding.instance.addObserver(this);
     _subs.addAll([
       _player.currentIndexStream.listen(_onIndexChanged),
-      _player.playerStateStream.listen((_) => notifyListeners()),
+      _player.playerStateStream.listen((_) {
+        _updateWidgetState();
+        notifyListeners();
+      }),
       _player.loopModeStream.listen((_) => notifyListeners()),
       _player.errorStream.listen((e) {
         _errors.add("Couldn't play this song (${e.code})");
       }),
     ]);
+    _updateWidgetState();
+  }
+
+  static const _widgetChannel = MethodChannel(
+    'com.bestminders.music_app/widget',
+  );
+
+  void _updateWidgetState() {
+    _widgetChannel
+        .invokeMethod('updateWidgetState', {'isPlaying': isPlaying})
+        .catchError((_) {});
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.detached) {
+      _updateWidgetState();
+      _player.stop();
+    } else if (state == AppLifecycleState.resumed) {
+      _updateWidgetState();
+    }
   }
 
   final void Function(Track track)? onTrackStarted;
@@ -284,6 +310,7 @@ class PlayerController extends ChangeNotifier {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     for (final s in _subs) {
       s.cancel();
     }

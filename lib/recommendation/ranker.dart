@@ -22,12 +22,15 @@ class Ranker {
     required DateTime now,
     String? previousTrackId,
     int limit = 24,
+    Map<String, double> languagePrefs = const {},
+    Set<String> excludeIds = const {},
   }) {
     final seedIds = {...taste.likedIds, ...taste.recentIds.take(8)};
     final scored = <RankedTrack>[];
     for (final candidate in candidates) {
       final track = candidate.track;
       if (!_playable(track)) continue;
+      if (excludeIds.contains(track.id)) continue;
       if (taste.blockedTrackIds.contains(track.id)) continue;
       final artist = ContentSimilarity.primaryArtist(track);
       if (taste.blockedArtists.contains(artist)) continue;
@@ -42,6 +45,8 @@ class Ranker {
         'freshness': _freshness(track, now),
         'context': _context(track, taste, now),
         'sequential': sequential.probability(previousTrackId, track.id),
+        'relevance': _relevance(candidate),
+        'language': languageFit(track, languagePrefs),
       };
 
       var score =
@@ -53,7 +58,16 @@ class Ranker {
           weights.discovery * parts['discovery']! +
           weights.freshness * parts['freshness']! +
           weights.context * parts['context']! +
-          weights.sequential * parts['sequential']!;
+          weights.sequential * parts['sequential']! +
+          weights.relevance * parts['relevance']! +
+          weights.language * parts['language']!;
+
+      // A song in a language the listener does not use is a poor next song
+      // however similar it looks. It stays possible, just well behind.
+      if (languagePrefs.isNotEmpty) {
+        final lang = track.language?.toLowerCase() ?? '';
+        if (lang.isNotEmpty && !languagePrefs.containsKey(lang)) score *= 0.3;
+      }
 
       // Recently played songs stay out of the ranked list unless nothing
       // else is available. The caller can still fall back.
@@ -88,6 +102,25 @@ class Ranker {
       artistCount[artist] = used + 1;
     }
     return picked;
+  }
+
+  /// Best score any generator gave this song. Station and "more like this"
+  /// scores come from the catalog's own ranking; text search is flat.
+  static double _relevance(Candidate candidate) {
+    var best = 0.0;
+    for (final v in candidate.sourceScores.values) {
+      if (v > best) best = v;
+    }
+    return best.clamp(0.0, 1.0);
+  }
+
+  /// 1 for the listener's first language, less for later ones, 0 for a
+  /// language they do not use, neutral when either side is unknown.
+  static double languageFit(Track track, Map<String, double> prefs) {
+    if (prefs.isEmpty) return 0.5;
+    final lang = track.language?.toLowerCase() ?? '';
+    if (lang.isEmpty) return 0.5;
+    return prefs[lang] ?? 0.0;
   }
 
   static bool _playable(Track track) =>

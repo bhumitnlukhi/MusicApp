@@ -79,16 +79,22 @@ class ContentSimilarity {
   }
 }
 
-/// Duplicate versions: same primary artist and a title that matches after
-/// stripping common edition suffixes.
+/// Duplicate versions: a title that matches after stripping common edition
+/// suffixes, by an artist they share. Credits are listed in different orders
+/// ("Mithoon, Arijit Singh" vs "Arijit Singh"), so any shared name counts.
 bool sameRecording(Track a, Track b) {
   if (a.id.isNotEmpty && a.id == b.id) return true;
-  if (ContentSimilarity.primaryArtist(a) !=
-      ContentSimilarity.primaryArtist(b)) {
-    return false;
-  }
-  return _bareTitle(a.title) == _bareTitle(b.title);
+  if (_bareTitle(a.title) != _bareTitle(b.title)) return false;
+  final artistsA = _artistNames(a);
+  final artistsB = _artistNames(b);
+  if (artistsA.isEmpty || artistsB.isEmpty) return false;
+  return artistsA.intersection(artistsB).isNotEmpty;
 }
+
+Set<String> _artistNames(Track track) => {
+  for (final name in track.artist.split(','))
+    if (name.trim().isNotEmpty) name.trim().toLowerCase(),
+};
 
 String _bareTitle(String title) {
   var t = title.toLowerCase();

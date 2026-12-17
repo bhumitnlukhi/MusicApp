@@ -8,8 +8,11 @@ import 'package:music_app/data/models.dart';
 import 'package:music_app/data/music_repository.dart';
 import 'package:music_app/data/catalog.dart';
 import 'package:music_app/main.dart';
+import 'package:music_app/personalization/location_source.dart';
+import 'package:music_app/personalization/personalization_controller.dart';
 import 'package:music_app/recommendation/controller.dart';
 import 'package:music_app/state/accent_controller.dart';
+import 'package:music_app/state/home_controller.dart';
 import 'package:music_app/state/library_controller.dart';
 import 'package:music_app/state/player_controller.dart';
 import 'package:music_app/ui/navigation.dart';
@@ -92,6 +95,54 @@ class _FakeRepo implements MusicRepository {
 
   @override
   Future<List<Track>> refreshTracks(List<Track> tracks) async => tracks;
+
+  static const _playlist = PlaylistSummary(
+    id: 'pl1',
+    title: 'Gujarati: An Unusually Long Chart Title For India Superhits Top 50',
+    imageUrl: '',
+    count: 50,
+  );
+
+  @override
+  Future<HomeFeed> homeFeed(List<String> languages) async => HomeFeed(
+    languages: languages,
+    fetchedAt: DateTime.now(),
+    tracks: _tracks,
+    albums: const [_album, _album],
+    charts: const [_playlist, _playlist],
+    playlists: const [_playlist],
+    artists: const [_artist, _artist],
+  );
+
+  @override
+  Future<PlaylistDetails> catalogPlaylist(
+    String id, {
+    List<String>? languages,
+  }) async => PlaylistDetails(summary: _playlist, tracks: _tracks);
+
+  @override
+  Future<List<Track>> similarTracks(Track seed, {int limit = 20}) async =>
+      _tracks.reversed.take(limit).toList();
+
+  @override
+  Future<List<Track>> stationTracks(
+    List<Track> seeds, {
+    String? language,
+    int limit = 20,
+  }) async => _tracks.take(limit).toList();
+
+  @override
+  Future<List<Track>> artistStation(
+    String artistName, {
+    String? language,
+    int limit = 20,
+  }) async => _tracks.take(limit).toList();
+}
+
+class _NoLocation implements LocationSource {
+  @override
+  Future<LocationOutcome> coarse({required bool prompt}) async =>
+      const LocationOutcome(LocationStatus.denied);
 }
 
 class _FakeLyrics implements LyricsRepository {
@@ -177,10 +228,27 @@ Future<void> _pumpApp(
         ChangeNotifierProvider.value(value: library),
         ChangeNotifierProvider<PlayerController>.value(value: player),
         ChangeNotifierProvider(
-          create: (_) => RecommendationController(
+          create: (_) => PersonalizationController(
+            location: _NoLocation(),
+            // India, so the one-time "use my region" card is on screen too.
+            deviceIsInIndia: () => true,
+          )..start(),
+        ),
+        ChangeNotifierProvider(
+          create: (context) => RecommendationController(
             repository: _FakeRepo(),
             library: library,
             player: player,
+            languageSettings: context.read<PersonalizationController>(),
+          )..start(),
+        ),
+        ChangeNotifierProvider(
+          lazy: false,
+          create: (context) => HomeController(
+            repository: _FakeRepo(),
+            library: library,
+            recommendation: context.read<RecommendationController>(),
+            personalization: context.read<PersonalizationController>(),
           )..start(),
         ),
         ChangeNotifierProvider(
@@ -234,6 +302,7 @@ void main() {
     for (final scale in [1.0, 2.0]) {
       testWidgets('no overflow on $name at ${scale}x text', (tester) async {
         await _pumpApp(tester, size: size, textScale: scale);
+        expect(find.text('Music from your region'), findsOneWidget);
 
         // Tabs.
         for (final tab in ['Search', 'Library', 'Liked', 'Home']) {
@@ -267,6 +336,14 @@ void main() {
 
         // A mix (collection screen), then back.
         unawaited(shell().openMix(Catalog.madeForYou.first));
+        await _settle(tester);
+        await _back(tester);
+
+        // A catalog playlist and the language settings.
+        unawaited(shell().openCatalogPlaylist(_FakeRepo._playlist));
+        await _settle(tester);
+        await _back(tester);
+        unawaited(shell().openLanguages());
         await _settle(tester);
         await _back(tester);
 

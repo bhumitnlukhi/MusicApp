@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../data/models.dart';
 import 'screens/artist_screen.dart';
 import 'screens/collection_screen.dart';
+import 'screens/language_screen.dart';
 import 'screens/lyrics_screen.dart';
 import 'screens/now_playing_screen.dart';
 import 'screens/privacy_policy_screen.dart';
@@ -40,4 +41,9 @@ extension AppNavigation on BuildContext {
   Future<void> openQueue() => _pushUp(const QueueScreen());
 
   Future<void> openPrivacyPolicy() => _push(const PrivacyPolicyScreen());
+
+  Future<void> openLanguages() => _push(const LanguageScreen());
+
+  Future<void> openCatalogPlaylist(PlaylistSummary playlist) =>
+      _push(CollectionScreen(source: CatalogPlaylistSource(playlist)));
 }

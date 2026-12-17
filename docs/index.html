@@ -616,7 +616,7 @@
       <div class="hero-meta">
         <span>Effective: November 2026</span>
         <span>•</span>
-        <span>Version 1.0.0</span>
+        <span>Version 1.1.0</span>
         <span>•</span>
         <span>App: Melofy Android</span>
       </div>
@@ -684,8 +684,10 @@
           address, or phone number.</li>
         <li><strong>Financial Information:</strong> The application is entirely free. We do not process transactions,
           credit cards, or banking information.</li>
-        <li><strong>Location Information:</strong> We never request access to GPS, cellular location, or network
-          location.</li>
+        <li><strong>Location Information:</strong> Location is off by default. Only if you turn on "Use my region" in
+          Music Languages does Melofy read your approximate (coarse) location, once, to work out your state on the
+          device itself. Coordinates are never stored, logged, or sent anywhere; only the resulting state name and
+          language names are kept.</li>
         <li><strong>Sensory Data:</strong> We never access your device microphone, camera, or sensors.</li>
         <li><strong>Device Records:</strong> We do not read device contacts, photos, SMS, or file directories outside
           the app's private sandbox.</li>
@@ -730,6 +732,11 @@
           TLS connections to retrieve track information, album art, and audio streams. These requests convey standard
           network parameters (IP address, User-Agent) necessary for internet communication, but no user identifiers.
         </li>
+        <li><strong>Personalized Home &amp; Autoplay:</strong> To build your home screen, radio, and autoplay queue,
+          Melofy asks the content service for music in your chosen languages (for example, "gujarati,hindi") and for
+          songs similar to ones you recently played, sending those song identifiers and your search text. No account,
+          device identifier, or location coordinates are included. You can turn personalization off or clear it at any
+          time in Privacy settings.</li>
         <li><strong>Synchronized Lyrics (LRCLIB):</strong> Melofy retrieves synced lyrics from <a
             href="https://lrclib.net" target="_blank" rel="noopener"
             style="color: var(--accent); text-decoration: none;">LRCLIB</a>, an open community database. Requests
@@ -773,6 +780,11 @@
               <td><code>POST_NOTIFICATIONS</code></td>
               <td>Enables the playback notification with media controls (Play/Pause, Next, Previous) in the notification
                 tray and lock screen on Android 13+ (API 33+).</td>
+            </tr>
+            <tr>
+              <td><code>ACCESS_COARSE_LOCATION</code></td>
+              <td>Optional. Requested only if you turn on "Use my region". Used once, on the device, to pick regional
+                music languages (such as Gujarati in Gujarat). Never stored or transmitted.</td>
             </tr>
             <tr>
               <td><code>READ_MEDIA_AUDIO</code><br><code>READ_EXTERNAL_STORAGE</code></td>

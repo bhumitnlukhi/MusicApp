@@ -305,8 +305,7 @@ class ThemedScreen extends StatelessWidget {
       child: AnnotatedRegion<SystemUiOverlayStyle>(
         value: (dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark)
             .copyWith(
-              statusBarColor: Colors.transparent,
-              systemNavigationBarColor: dark ? AppColors.ink : AppColors.paper,
+              systemNavigationBarContrastEnforced: false,
             ),
         child: child,
       ),

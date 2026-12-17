@@ -109,13 +109,18 @@ lib/
 │   ├── player_controller.dart    # just_audio player + queue, shuffle, repeat
 │   ├── library_controller.dart   # Likes, playlists, follows → shared_preferences
 │   ├── accent_controller.dart    # Picks each song's colors from its album art
+│   ├── home_controller.dart      # Home content rebuilt on every open
 │   └── recommendation/          # On-device hybrid recommender
+├── personalization/              # Languages, optional region, location source
 └── ui/
     ├── navigation.dart           # All screen-to-screen navigation
     ├── screens/                  # One file per screen
     └── widgets/                  # Artwork, TrackTile, MiniPlayer, waveform, …
 test/
 ├── widget_test.dart              # Mix building, JSON, formatters
+├── personalization_test.dart     # Languages, regions, radio candidates, home
+├── recommendation_test.dart      # Ranking, taste, metrics
+├── layout_overflow_test.dart     # Every screen at small/large/landscape sizes
 └── playlist_dialog_test.dart     # Create-playlist dialog regression test
 ```
 
@@ -135,7 +140,32 @@ The recommender runs on the phone. It uses likes, follows, playlists, recently p
 
 Because there is no shared listener graph, collaborative filtering is item-to-item co-listening on this device, not a multi-user model. Next-song prediction is a session transition table. A GRU or learning-to-rank model is not trained here: one device does not produce enough labelled transitions.
 
-For You and autoplay fall back to the existing catalog searches when history is empty or a search fails. Ranking 400 in-memory candidates is covered by a unit test with a 300 ms budget. That test measures the ranker only, not network search.
+For You and autoplay fall back to language-specific catalog searches when history is empty or a catalog endpoint fails. Ranking 400 in-memory candidates is covered by a unit test with a 300 ms budget. That test measures the ranker only, not network search.
+
+### Where candidates come from
+
+The catalog has its own recommendation endpoints, and those are tried first. Text search only matches words in titles, so it is the last fallback.
+
+| Need | Endpoint | What is sent |
+| --- | --- | --- |
+| Autoplay / queue / "Because you played" | `webradio.createEntityStation` + `webradio.getSong` (queue of the current song plus up to two earlier songs in the same language), `reco.getreco`, `webradio.createArtistStation` | Song ids, artist name |
+| Home feed, charts, new releases, artists | `webapi.getLaunchData` | `L` cookie with the listener's languages, e.g. `gujarati,hindi` |
+| Chart and editor playlists | `playlist.getDetails` | Playlist id |
+| "Because you searched" | `search.getResults` + `reco.getreco` on the top hit | The listener's own search text |
+
+The radio endpoints only answer when called with `ctx=android`. Search ignores the language cookie, so language-specific mixes put the language in the query ("gujarati romantic songs"), which the catalog treats as a filter.
+
+The catalog has no location parameter. Location is turned into a language on the device instead (below), and only language names are sent.
+
+### Languages and region
+
+`PersonalizationController` resolves up to three languages from, in order of weight: languages the user picked, what they play and like, their region, and the device language list. Listeners in India also get Hindi. A listener in Gujarat gets Gujarati and Hindi; in Delhi, Hindi.
+
+Region is opt-in ("Use my region" on the Music Languages screen, reachable from Home or Privacy). It asks for coarse location only, never at launch, and maps the position to a state with a built-in table of anchor cities (`regions.dart`). Coordinates are not stored or sent; only the state name and its languages are kept. Outside India no region is guessed.
+
+The ranker adds two terms on top of taste: the catalog's own relevance order for station and "similar" results, and language fit. Songs in a language the listener does not use are scaled down, songs skipped early in the last 14 days are never suggested, and the seed's other recordings are dropped from radio.
+
+Home is rebuilt on every app open, after 30 minutes in the background, when languages change, and on pull-to-refresh. The last feed is saved so Home paints instantly offline.
 
 ## Design system
 

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Big ambient glow behind the logo (Dart: _BackgroundGlowPainter). -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:centerColor="#0DD9F21E"
+        android:endColor="#00D9F21E"
+        android:gradientRadius="230dp"
+        android:startColor="#1FD9F21E"
+        android:type="radial" />
+</shape>

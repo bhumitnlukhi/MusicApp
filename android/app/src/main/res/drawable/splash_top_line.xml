@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Top accent line: transparent, lime, cyan, transparent. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="0"
+        android:type="linear">
+        <item
+            android:color="#00000000"
+            android:offset="0.0" />
+        <item
+            android:color="#D9F21E"
+            android:offset="0.33" />
+        <item
+            android:color="#3DF2E0"
+            android:offset="0.66" />
+        <item
+            android:color="#00000000"
+            android:offset="1.0" />
+    </gradient>
+</shape>

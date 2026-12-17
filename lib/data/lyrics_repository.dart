@@ -20,6 +20,24 @@ class LyricsRepository {
   final Dio _dio;
   final Map<String, Future<Lyrics?>> _cache = {};
 
+  /// Search lyrics database by query (e.g. lyrics snippet or song/artist)
+  /// with request parameters optimized for best/popular matches.
+  Future<List<Map<String, dynamic>>> search(String query) async {
+    final q = query.trim();
+    if (q.isEmpty) return const [];
+    try {
+      final res = await _dio.get<List<dynamic>>(
+        '/search',
+        queryParameters: {
+          'q': q,
+        },
+      );
+      return res.data?.whereType<Map<String, dynamic>>().toList() ?? [];
+    } catch (_) {
+      return [];
+    }
+  }
+
   /// Returns null when no lyrics exist for the track.
   Future<Lyrics?> fetch(Track track) {
     return _cache.putIfAbsent(track.id, () async {
