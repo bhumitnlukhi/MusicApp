@@ -92,14 +92,17 @@ class TasteBuilder {
         RecEventType.trackStarted => 0.35,
         _ => 0.0,
       };
+      final positiveSeed = event.type == RecEventType.tasteSeed ? 3.5 : 0.0;
       final negative = switch (event.type) {
         RecEventType.trackSkipped => skipPenalty(event),
         RecEventType.notInterested => 2.5,
+        RecEventType.lessLikeThis => 1.5,
+        RecEventType.hideArtist => 3.0,
         RecEventType.trackUnliked => 1.2,
         RecEventType.recommendationIgnored => 0.15,
         _ => 0.0,
       };
-      final delta = positive - negative;
+      final delta = positive + positiveSeed - negative;
       if (delta == 0 && event.type != RecEventType.searchPerformed) continue;
       interactions++;
 

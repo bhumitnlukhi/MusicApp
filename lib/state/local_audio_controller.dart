@@ -1,11 +1,17 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 
 import '../data/models.dart';
 
 /// Controller for querying and playing local offline audio files
 /// directly from the user's device storage.
 class LocalAudioController extends ChangeNotifier {
+  LocalAudioController() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      checkAndLoad();
+    });
+  }
+
   static const _channel = MethodChannel('com.bestminders.music_app/local_audio');
 
   bool _loading = false;

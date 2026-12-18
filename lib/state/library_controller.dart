@@ -25,7 +25,7 @@ class LibraryController extends ChangeNotifier {
   static const _kAlbums = 'albums';
   static const _kRecent = 'recent';
   static const _kOnboarded = 'onboarded';
-  static const _maxRecent = 20;
+  static const _maxRecent = 50;
 
   final SharedPreferences _prefs;
 

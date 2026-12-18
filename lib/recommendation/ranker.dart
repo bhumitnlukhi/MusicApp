@@ -24,8 +24,27 @@ class Ranker {
     int limit = 24,
     Map<String, double> languagePrefs = const {},
     Set<String> excludeIds = const {},
+    RankWeights? dynamicWeights,
+    Set<String> lessLikeArtists = const {},
+    bool continuousPlay = false,
+    bool radio = false,
   }) {
-    final seedIds = {...taste.likedIds, ...taste.recentIds.take(8)};
+    final active =
+        dynamicWeights ??
+        RankWeights.forContext(
+          taste: taste,
+          now: now,
+          continuousPlay: continuousPlay,
+          radio: radio,
+        );
+    // Radio follows the current seed. History co-listening would otherwise
+    // promote songs already in the recent list into Next.
+    final seedIds = radio
+        ? {for (final s in seeds) s.id}
+        : {...taste.likedIds, ...taste.recentIds.take(8)};
+    final recent = radio
+        ? taste.recentIds.toSet()
+        : taste.recentIds.take(8).toSet();
     final scored = <RankedTrack>[];
     for (final candidate in candidates) {
       final track = candidate.track;
@@ -34,33 +53,37 @@ class Ranker {
       if (taste.blockedTrackIds.contains(track.id)) continue;
       final artist = ContentSimilarity.primaryArtist(track);
       if (taste.blockedArtists.contains(artist)) continue;
+      // Queue recommendation never re-queues listening history.
+      if (radio && recent.contains(track.id)) continue;
 
       final parts = <String, double>{
         'longTerm': artistAffinity(taste.longArtists, track),
         'session': artistAffinity(taste.sessionArtists, track),
         'content': ContentSimilarity.against(track, seeds),
         'collaborative': collaborative.score(track.id, seedIds),
-        'search': _searchScore(track, taste.searchQueries),
+        'search': radio ? 0.0 : _searchScore(track, taste.searchQueries),
         'discovery': _discovery(track, taste),
         'freshness': _freshness(track, now),
         'context': _context(track, taste, now),
-        'sequential': sequential.probability(previousTrackId, track.id),
+        'sequential': radio
+            ? 0.0
+            : sequential.probability(previousTrackId, track.id),
         'relevance': _relevance(candidate),
         'language': languageFit(track, languagePrefs),
       };
 
       var score =
-          weights.longTerm * parts['longTerm']! +
-          weights.session * parts['session']! +
-          weights.content * parts['content']! +
-          weights.collaborative * parts['collaborative']! +
-          weights.search * parts['search']! +
-          weights.discovery * parts['discovery']! +
-          weights.freshness * parts['freshness']! +
-          weights.context * parts['context']! +
-          weights.sequential * parts['sequential']! +
-          weights.relevance * parts['relevance']! +
-          weights.language * parts['language']!;
+          active.longTerm * parts['longTerm']! +
+          active.session * parts['session']! +
+          active.content * parts['content']! +
+          active.collaborative * parts['collaborative']! +
+          active.search * parts['search']! +
+          active.discovery * parts['discovery']! +
+          active.freshness * parts['freshness']! +
+          active.context * parts['context']! +
+          active.sequential * parts['sequential']! +
+          active.relevance * parts['relevance']! +
+          active.language * parts['language']!;
 
       // A song in a language the listener does not use is a poor next song
       // however similar it looks. It stays possible, just well behind.
@@ -69,10 +92,21 @@ class Ranker {
         if (lang.isNotEmpty && !languagePrefs.containsKey(lang)) score *= 0.3;
       }
 
-      // Recently played songs stay out of the ranked list unless nothing
-      // else is available. The caller can still fall back.
-      if (taste.recentIds.take(8).contains(track.id)) score *= 0.15;
-      if (taste.likedIds.contains(track.id)) score *= 1.05;
+      // "Less like this" soft-penalizes the same neighborhood of artists.
+      if (lessLikeArtists.contains(artist)) score *= 0.35;
+
+      // For You only soft-penalizes recent plays. Radio already dropped them.
+      if (!radio && recent.contains(track.id)) score *= 0.15;
+      if (!radio && taste.likedIds.contains(track.id)) score *= 1.05;
+
+      // Radio must not reward another release of the seed (or of a seed
+      // already in the pool). Title overlap that high is a cover, not a next song.
+      if (radio && seeds.isNotEmpty) {
+        final seed = seeds.first;
+        if (nearDuplicateTitle(seed, track) || sameWork(seed, track)) {
+          score *= 0.02;
+        }
+      }
 
       scored.add(
         RankedTrack(
@@ -93,7 +127,13 @@ class Ranker {
     final artistCount = <String, int>{};
     for (final item in ranked) {
       if (picked.length >= limit) break;
-      if (picked.any((p) => sameRecording(p.track, item.track))) continue;
+      if (picked.any(
+        (p) =>
+            sameWork(p.track, item.track) ||
+            nearDuplicateTitle(p.track, item.track),
+      )) {
+        continue;
+      }
       final artist = ContentSimilarity.primaryArtist(item.track);
       final used = artistCount[artist] ?? 0;
       // Favourite artists may appear twice, not dominate the list.

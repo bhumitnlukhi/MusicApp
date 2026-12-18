@@ -41,7 +41,9 @@ class ContentSimilarity {
     if (a.albumId.isNotEmpty && b.albumId.isNotEmpty) {
       add(0.12, a.albumId == b.albumId ? 1.0 : 0.0);
     }
-    add(0.14, _jaccard(tokens(a.title), tokens(b.title)));
+    // Prefer work tokens over raw titles so "Song (Lofi)" does not look like a
+    // different song from "Song" when scoring radio candidates.
+    add(0.14, _jaccard(workTokens(a).toSet(), workTokens(b).toSet()));
     if ((a.language ?? '').isNotEmpty && (b.language ?? '').isNotEmpty) {
       add(
         0.14,
@@ -84,11 +86,142 @@ class ContentSimilarity {
 /// ("Mithoon, Arijit Singh" vs "Arijit Singh"), so any shared name counts.
 bool sameRecording(Track a, Track b) {
   if (a.id.isNotEmpty && a.id == b.id) return true;
-  if (_bareTitle(a.title) != _bareTitle(b.title)) return false;
+  if (workKey(a) != workKey(b)) return false;
   final artistsA = _artistNames(a);
   final artistsB = _artistNames(b);
   if (artistsA.isEmpty || artistsB.isEmpty) return false;
   return artistsA.intersection(artistsB).isNotEmpty;
+}
+
+/// The same song even when another singer recorded it.
+///
+/// Catches packaging and credit noise the catalog adds to titles:
+/// "Hanuman Chalisa", "Hanuman Chalisa (Lofi)", "Hanumanchalisa",
+/// "Shri Hanuman Chalisa by Anup Jalota", "Hanuman Chalisa - Anup Jalota".
+/// "Hanuman Ashtak" is a different work.
+bool sameWork(Track a, Track b) {
+  if (a.id.isNotEmpty && a.id == b.id) return true;
+  final ta = workTokens(a);
+  final tb = workTokens(b);
+  if (ta.isEmpty || tb.isEmpty) return false;
+  if (_join(ta) == _join(tb)) return true;
+  final ca = _compact(ta);
+  final cb = _compact(tb);
+  if (ca.isEmpty || cb.isEmpty) return false;
+  if (ca == cb) return true;
+  if (_sameFormAndSubject(ta, tb)) return true;
+  return _editionVariant(ca, cb);
+}
+
+/// True when titles are almost the same work even if [sameWork] is unsure.
+/// Used to keep near-copies out of radio ranking as a soft penalty.
+bool nearDuplicateTitle(Track a, Track b) {
+  if (sameWork(a, b)) return true;
+  final ta = workTokens(a).toSet();
+  final tb = workTokens(b).toSet();
+  if (ta.isEmpty || tb.isEmpty) return false;
+  final inter = ta.intersection(tb).length;
+  final union = ta.union(tb).length;
+  if (union == 0) return false;
+  return inter / union >= 0.85;
+}
+
+/// Title tokens with packaging and credited artist names removed.
+List<String> workTokens(Track track) {
+  var t = track.title.toLowerCase();
+  t = t.replaceAll(RegExp(r'\(.*?\)|\[.*?\]'), ' ');
+  t = t.replaceAll(RegExp(r'\s+[|\u2022]\s*.+$'), ' ');
+  t = _stripCreditClause(t);
+  t = _stripTrailingArtist(t, track);
+  t = t.replaceAll(_editionWords, ' ');
+  final artists = ContentSimilarity.tokens(track.artist);
+  return [
+    for (final token in ContentSimilarity.tokens(t))
+      if (!_honorifics.contains(token) && !artists.contains(token)) token,
+  ];
+}
+
+/// Space-joined [workTokens], for maps and logs.
+String workKey(Track track) => _join(workTokens(track));
+
+/// Mood of a song, read from its title and album. Unknown means the title
+/// does not say — most film songs — and those can follow anything except a
+/// bhajan, which only belongs with other bhajans.
+enum SongKind { devotional, romantic, party, sad, calm, unknown }
+
+SongKind songKind(Track track) => textKind('${track.title} ${track.album}');
+
+SongKind textKind(String text) {
+  final tokens = ContentSimilarity.tokens(text);
+  if (tokens.any(_devotional.contains)) return SongKind.devotional;
+  if (tokens.any(_romantic.contains)) return SongKind.romantic;
+  if (tokens.any(_party.contains)) return SongKind.party;
+  if (tokens.any(_sad.contains)) return SongKind.sad;
+  if (tokens.any(_calm.contains)) return SongKind.calm;
+  return SongKind.unknown;
+}
+
+/// True when [other] would feel like the wrong kind of song after [seed].
+///
+/// A bhajan never follows a romantic, party, or ordinary film song. Two
+/// named moods (romantic and party) do not mix. A title with no mood word
+/// can still follow a bhajan — "Ram Siya Ram" does not say "bhajan".
+bool songKindsConflict(Track seed, Track other) =>
+    kindsConflict(songKind(seed), songKind(other));
+
+bool kindsConflict(SongKind seed, SongKind other) {
+  if (other == SongKind.devotional && seed != SongKind.devotional) return true;
+  if (seed == SongKind.devotional &&
+      other != SongKind.devotional &&
+      other != SongKind.unknown) {
+    return true;
+  }
+  if (seed != SongKind.unknown &&
+      other != SongKind.unknown &&
+      seed != other) {
+    return true;
+  }
+  return false;
+}
+
+/// When a title is a form of a subject ("Hanuman Chalisa"), searches that
+/// find sibling songs of the same kind. A bhajan search is only used when
+/// the seed itself is a bhajan — never to fill a romantic or film queue.
+List<String> siblingQueries(Track seed) {
+  final list = workTokens(seed);
+  if (list.isEmpty) return const [];
+  final kind = songKind(seed);
+  final subject = list
+      .where((t) => !_forms.contains(t) && !_moodWords.contains(t))
+      .join(' ');
+  if (kind == SongKind.devotional) {
+    if (subject.length < 3) return const [];
+    final out = <String>[
+      '$subject bhajan',
+      subject,
+      '$subject aarti',
+      '$subject mantra',
+    ];
+    final artist = ContentSimilarity.primaryArtist(seed);
+    if (artist.isNotEmpty) out.add('$artist bhajan');
+    return out;
+  }
+  if (subject.length < 3) return const [];
+  final out = <String>[subject];
+  switch (kind) {
+    case SongKind.romantic:
+      out.add('$subject romantic songs');
+    case SongKind.party:
+      out.add('$subject party songs');
+    case SongKind.sad:
+      out.add('$subject sad songs');
+    case SongKind.calm:
+      out.add('$subject lofi songs');
+    case SongKind.devotional:
+    case SongKind.unknown:
+      break;
+  }
+  return out;
 }
 
 Set<String> _artistNames(Track track) => {
@@ -96,12 +229,137 @@ Set<String> _artistNames(Track track) => {
     if (name.trim().isNotEmpty) name.trim().toLowerCase(),
 };
 
-String _bareTitle(String title) {
-  var t = title.toLowerCase();
-  t = t.replaceAll(RegExp(r'\(.*?\)|\[.*?\]'), ' ');
-  t = t.replaceAll(
-    RegExp(r'\b(remix|remaster(ed)?|live|acoustic|version|edit|deluxe)\b'),
-    ' ',
-  );
-  return ContentSimilarity.tokens(t).join(' ');
+String _stripCreditClause(String title) {
+  var t = title;
+  final credit = RegExp(r'\s+\b(by|from|feat\.?|ft\.?|with)\b\s+.+$');
+  if (credit.hasMatch(t)) {
+    final left = t.replaceFirst(credit, '').trim();
+    if (ContentSimilarity.tokens(left).length >= 2) t = left;
+  }
+  return t;
 }
+
+/// "Title - Artist" / "Title – Artist" when the right side is the credited artist.
+String _stripTrailingArtist(String title, Track track) {
+  final match = RegExp(r'^(.+?)\s+[-–—]\s+(.+)$').firstMatch(title);
+  if (match == null) return title;
+  final left = match.group(1)!.trim();
+  final right = match.group(2)!.trim();
+  if (ContentSimilarity.tokens(left).length < 2) return title;
+  final rightTokens = ContentSimilarity.tokens(right);
+  final artists = ContentSimilarity.tokens(track.artist);
+  if (rightTokens.isEmpty || artists.isEmpty) return title;
+  final overlap = rightTokens.intersection(artists);
+  // Only strip when the right side is clearly the credited artist, not an album.
+  if (overlap.length >= (rightTokens.length + 1) ~/ 2) return left;
+  return title;
+}
+
+bool _sameFormAndSubject(List<String> a, List<String> b) {
+  final formsA = a.where(_forms.contains).toSet();
+  final formsB = b.where(_forms.contains).toSet();
+  final shared = formsA.intersection(formsB);
+  if (shared.isEmpty) return false;
+  final subA = _compact(a.where((t) => !_forms.contains(t)));
+  final subB = _compact(b.where((t) => !_forms.contains(t)));
+  return subA.length >= 3 && subA == subB;
+}
+
+String _join(Iterable<String> tokens) => tokens.join(' ');
+
+String _compact(Iterable<String> tokens) => tokens.join();
+
+const _honorifics = {'shri', 'sri', 'shree', 'the'};
+
+const _forms = {
+  'chalisa',
+  'aarti',
+  'aarati',
+  'arti',
+  'bhajan',
+  'bhajans',
+  'mantra',
+  'mantras',
+  'stotram',
+  'stotra',
+  'stuti',
+  'ashtak',
+  'ashtakam',
+  'kavach',
+  'paath',
+  'path',
+  'jaap',
+  'jap',
+  'naam',
+  'kirtan',
+  'vandana',
+};
+
+/// Form words that reliably mean a bhajan. Short ambiguous ones ("path",
+/// "naam") stay in [_forms] for duplicate detection but do not set the mood.
+const _devotional = {
+  'chalisa',
+  'aarti',
+  'aarati',
+  'arti',
+  'bhajan',
+  'bhajans',
+  'mantra',
+  'mantras',
+  'stotram',
+  'stotra',
+  'stuti',
+  'ashtak',
+  'ashtakam',
+  'kavach',
+  'paath',
+  'jaap',
+  'kirtan',
+  'vandana',
+};
+
+const _romantic = {
+  'romantic',
+  'romance',
+  'love',
+  'pyar',
+  'pyaar',
+  'ishq',
+  'mohabbat',
+  'valentine',
+};
+
+const _party = {'party', 'dance', 'bhangra', 'club', 'workout', 'edm'};
+
+const _sad = {'sad', 'heartbreak', 'breakup', 'dard', 'judai', 'bewafa'};
+
+const _calm = {'lofi', 'chill', 'acoustic', 'unplugged', 'ambient'};
+
+const _moodWords = {..._romantic, ..._party, ..._sad, ..._calm};
+
+final _editionWords = RegExp(
+  r'\b(remix|remaster(ed)?|live|acoustic|version|edit|deluxe|lo-?fi|slowed|reverb|original|official|audio|video|lyrical|lyrics|lyric|full|hd|8d|unplugged|karaoke|instrumental|cover|female|male|reprise|theme|dhun|tune)\b',
+);
+
+/// "hanumanchalisa" inside "hanumanchalisadhun" after the extra word is an
+/// edition the normalizer did not already remove.
+bool _editionVariant(String a, String b) {
+  if (a.length < 10 || b.length < 10) return false;
+  final longer = a.length >= b.length ? a : b;
+  final shorter = a.length >= b.length ? b : a;
+  if (!longer.contains(shorter)) return false;
+  final extra = longer.replaceFirst(shorter, '');
+  return extra.isEmpty || _tailWords.contains(extra);
+}
+
+const _tailWords = {
+  'dhun',
+  'tune',
+  'theme',
+  'mix',
+  'reprise',
+  'cover',
+  'lofi',
+  'female',
+  'male',
+};

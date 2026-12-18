@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../data/catalog.dart';
+import '../../data/lyrics_repository.dart';
 import '../../data/models.dart';
 import '../../data/music_repository.dart';
 import '../../recommendation/controller.dart';
@@ -29,6 +30,9 @@ class _SearchScreenState extends State<SearchScreen> {
   final _controller = TextEditingController();
   Timer? _debounce;
   String _query = '';
+  int _filter = 0; // 0 All, 1 Songs, 2 Artists, 3 Albums, 4 Lyrics
+
+  static const _filters = ['All', 'Songs', 'Artists', 'Albums', 'Lyrics'];
 
   void _onChanged(String text) {
     _debounce?.cancel();
@@ -67,10 +71,9 @@ class _SearchScreenState extends State<SearchScreen> {
                         title: 'Search',
                         actions: [
                           IconBtn(
-                            Icons.notifications_none_rounded,
-                            tooltip: 'Notifications',
-                            onTap: () =>
-                                showSnack(context, 'No new notifications'),
+                            Icons.settings_rounded,
+                            tooltip: 'Settings',
+                            onTap: context.openSettings,
                           ),
                         ],
                       ),
@@ -86,7 +89,9 @@ class _SearchScreenState extends State<SearchScreen> {
                           onSubmitted: (t) => setState(() => _query = t.trim()),
                           style: AppText.ui(14, color: p.fg),
                           decoration: InputDecoration(
-                            hintText: 'Artists, songs, albums...',
+                            hintText: _filter == 4
+                                ? 'Search by lyric snippet...'
+                                : 'Artists, songs, albums, lyrics...',
                             prefixIcon: Icon(
                               Icons.search_rounded,
                               color: p.muted,
@@ -107,13 +112,32 @@ class _SearchScreenState extends State<SearchScreen> {
                         ),
                       ),
                     ),
+                    if (_query.isNotEmpty)
+                      SliverToBoxAdapter(
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 12),
+                          child: PillTabs(
+                            tabs: _filters,
+                            selected: _filter,
+                            onChanged: (i) => setState(() => _filter = i),
+                          ),
+                        ),
+                      ),
                     if (_query.isEmpty)
                       const SliverToBoxAdapter(child: _BrowseContent())
+                    else if (_filter == 4)
+                      SliverToBoxAdapter(
+                        child: _LyricsSearchResults(
+                          key: ValueKey('lyrics-$_query'),
+                          query: _query,
+                        ),
+                      )
                     else
                       SliverToBoxAdapter(
                         child: _SearchResults(
-                          key: ValueKey(_query),
+                          key: ValueKey('$_query-$_filter'),
                           query: _query,
+                          filter: _filter,
                         ),
                       ),
                     const SliverToBoxAdapter(child: SizedBox(height: 24)),
@@ -238,7 +262,6 @@ class _GenreTile extends StatelessWidget {
     );
   }
 
-  /// Mostly-greyscale color matrix so genre tiles match the moody design.
   static const _desaturate = <double>[
     0.40, 0.45, 0.10, 0, 0, //
     0.30, 0.55, 0.10, 0, 0, //
@@ -248,19 +271,32 @@ class _GenreTile extends StatelessWidget {
 }
 
 class _SearchResults extends StatelessWidget {
-  const _SearchResults({super.key, required this.query});
+  const _SearchResults({super.key, required this.query, required this.filter});
 
   final String query;
+
+  /// 0 All, 1 Songs, 2 Artists, 3 Albums
+  final int filter;
 
   @override
   Widget build(BuildContext context) {
     final repo = context.read<MusicRepository>();
     final p = context.palette;
+    final wantSongs = filter == 0 || filter == 1;
+    final wantArtists = filter == 0 || filter == 2;
+    final wantAlbums = filter == 0 || filter == 3;
+
     return AsyncView<(List<Track>, List<ArtistSummary>, List<AlbumSummary>)>(
       load: () => (
-        repo.searchTracks(query, limit: 20),
-        repo.searchArtists(query, limit: 8),
-        repo.searchAlbums(query, limit: 8),
+        wantSongs
+            ? repo.searchTracks(query, limit: 20)
+            : Future.value(const <Track>[]),
+        wantArtists
+            ? repo.searchArtists(query, limit: 8)
+            : Future.value(const <ArtistSummary>[]),
+        wantAlbums
+            ? repo.searchAlbums(query, limit: 8)
+            : Future.value(const <AlbumSummary>[]),
       ).wait,
       builder: (context, results) {
         final (tracks, artists, albums) = results;
@@ -269,7 +305,7 @@ class _SearchResults extends StatelessWidget {
           return MessageView(
             icon: Icons.search_off_rounded,
             title: 'No results for "$query"',
-            subtitle: 'Try a different spelling or another song.',
+            subtitle: 'Try a different spelling or search by lyrics.',
           );
         }
         return Column(
@@ -351,14 +387,10 @@ class _SearchResults extends StatelessWidget {
                   child: TrackTile(
                     track: tracks[i],
                     onTap: () {
-                      context.read<RecommendationController>().recordSearchPlay(
-                        tracks[i],
-                        query,
-                      );
-                      context.read<PlayerController>().playTracks(
-                        tracks,
-                        index: i,
-                      );
+                      final rec = context.read<RecommendationController>();
+                      rec.recordSearchPlay(tracks[i], query);
+                      // Play the pick; Up Next is radio, not the search list.
+                      unawaited(rec.playFromSearch(tracks[i]));
                     },
                   ),
                 ),
@@ -366,6 +398,205 @@ class _SearchResults extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+class _LyricsSearchResults extends StatelessWidget {
+  const _LyricsSearchResults({super.key, required this.query});
+
+  final String query;
+
+  @override
+  Widget build(BuildContext context) {
+    final lyricsRepo = context.read<LyricsRepository>();
+    return AsyncView<List<LyricSearchHit>>(
+      load: () => lyricsRepo.search(query),
+      builder: (context, hits) {
+        if (hits.isEmpty) {
+          return MessageView(
+            icon: Icons.lyrics_outlined,
+            title: 'No lyric matches for "$query"',
+            subtitle: 'Try a longer phrase from the chorus or verse.',
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const SectionHeader('Lyrics'),
+            for (var i = 0; i < hits.length; i++)
+              Entrance(
+                index: i,
+                child: _LyricHitTile(hit: hits[i], query: query),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _LyricHitTile extends StatelessWidget {
+  const _LyricHitTile({required this.hit, required this.query});
+
+  final LyricSearchHit hit;
+  final String query;
+
+  Future<void> _play(BuildContext context) async {
+    final music = context.read<MusicRepository>();
+    final q = '${hit.title} ${hit.artist}'.trim();
+    final tracks = await music.searchTracks(q, limit: 8);
+    Track? match;
+    for (final t in tracks) {
+      final titleOk =
+          t.title.toLowerCase().contains(hit.title.toLowerCase()) ||
+          hit.title.toLowerCase().contains(t.title.toLowerCase());
+      final artistOk = t.artist.toLowerCase().contains(
+        hit.artist.split(',').first.trim().toLowerCase(),
+      );
+      if (titleOk && artistOk) {
+        match = t;
+        break;
+      }
+    }
+    match ??= tracks.isNotEmpty ? tracks.first : null;
+    if (!context.mounted) return;
+    if (match == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Couldn't find a playable stream")),
+      );
+      return;
+    }
+    final rec = context.read<RecommendationController>();
+    rec.recordSearchPlay(match, query);
+    // Same as song search: seed + recommended Up Next, not lyric hits.
+    await rec.playFromSearch(match);
+    if (context.mounted) context.openLyrics();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final q = query.trim().toLowerCase();
+
+    return Pressable(
+      onTap: () => _play(context),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: 48,
+              height: 48,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: p.surface,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: p.border),
+              ),
+              child: Icon(
+                hit.hasSynced ? Icons.lyrics_rounded : Icons.notes_rounded,
+                color: p.accentText,
+                size: 22,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    hit.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppText.ui(14, weight: FontWeight.w600, color: p.fg),
+                  ),
+                  Text(
+                    [
+                      hit.artist,
+                      if (hit.album.isNotEmpty) hit.album,
+                    ].join(' · '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppText.ui(11.5, color: p.muted),
+                  ),
+                  const SizedBox(height: 6),
+                  ...hit.snippet.split('\n').take(2).map((line) {
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 2),
+                      child: _HighlightedSnippet(
+                        text: line,
+                        query: q,
+                        baseStyle: AppText.mono(12, color: p.fg),
+                        highlightColor: p.accent,
+                      ),
+                    );
+                  }),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _HighlightedSnippet extends StatelessWidget {
+  const _HighlightedSnippet({
+    required this.text,
+    required this.query,
+    required this.baseStyle,
+    required this.highlightColor,
+  });
+
+  final String text;
+  final String query;
+  final TextStyle baseStyle;
+  final Color highlightColor;
+
+  @override
+  Widget build(BuildContext context) {
+    if (query.isEmpty) {
+      return Text(
+        text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: baseStyle,
+      );
+    }
+    final lower = text.toLowerCase();
+    final idx = lower.indexOf(query);
+    if (idx < 0) {
+      return Text(
+        text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: baseStyle,
+      );
+    }
+    final before = text.substring(0, idx);
+    final match = text.substring(idx, idx + query.length);
+    final after = text.substring(idx + query.length);
+    return Text.rich(
+      TextSpan(
+        style: baseStyle,
+        children: [
+          TextSpan(text: before),
+          TextSpan(
+            text: match,
+            style: baseStyle.copyWith(
+              color: AppColors.ink,
+              backgroundColor: highlightColor,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          TextSpan(text: after),
+        ],
+      ),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
     );
   }
 }

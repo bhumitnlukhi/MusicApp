@@ -69,9 +69,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                             onTap: widget.onOpenSearch,
                           ),
                           IconBtn(
-                            Icons.shield_outlined,
-                            tooltip: 'Privacy Policy',
-                            onTap: context.openPrivacyPolicy,
+                            Icons.settings_rounded,
+                            tooltip: 'Settings',
+                            onTap: context.openSettings,
                           ),
                         ],
                       ),
@@ -174,9 +174,14 @@ class _AllContent extends StatelessWidget {
             ),
           ),
         ],
+        enter(const _TasteBanner()),
         if (home.picked.isNotEmpty) ...[
           enter(const SectionHeader('Picked For You')),
           enter(_SongRow(tracks: home.picked)),
+        ],
+        for (final mix in home.dynamicMixes) ...[
+          enter(SectionHeader(mix.title)),
+          enter(_SongRow(tracks: mix.tracks)),
         ],
         if (played != null) ...[
           enter(SectionHeader(played.title)),
@@ -229,6 +234,65 @@ class _AllContent extends StatelessWidget {
           enter(_PlaylistRow(playlists: playlists)),
         ],
       ],
+    );
+  }
+}
+
+/// Soft prompt for existing users who never finished the taste quiz.
+class _TasteBanner extends StatelessWidget {
+  const _TasteBanner();
+
+  @override
+  Widget build(BuildContext context) {
+    final reco = context.watch<RecommendationController>();
+    if (!reco.showTasteBanner) return const SizedBox.shrink();
+    final p = context.palette;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+        decoration: BoxDecoration(
+          color: p.surface,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: p.border),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Personalize your recommendations',
+              style: AppText.ui(13.5, weight: FontWeight.w600, color: p.fg),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Pick languages, artists, and genres so Melofy can build Daily Mixes and For You rows on this device.',
+              style: AppText.ui(12, color: p.muted, height: 1.4),
+            ),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 4,
+              children: [
+                TextButton(
+                  onPressed: () => context.openTasteOnboarding(),
+                  child: Text(
+                    'Get started',
+                    style: AppText.ui(
+                      13,
+                      weight: FontWeight.w600,
+                      color: p.accent,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: reco.dismissTasteBanner,
+                  child: Text('Not now', style: AppText.ui(13, color: p.muted)),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

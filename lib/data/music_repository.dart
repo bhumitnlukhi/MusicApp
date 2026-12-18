@@ -41,4 +41,7 @@ abstract class MusicRepository {
     String? language,
     int limit = 20,
   });
+
+  /// Drop in-memory request caches. Safe no-op for sources without a cache.
+  void clearCache() {}
 }

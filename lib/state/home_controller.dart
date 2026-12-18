@@ -44,6 +44,7 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
   List<String> _languages = const [];
   HomeFeed? _feed;
   List<Track> _picked = const [];
+  List<HomeSongs> _dynamicMixes = const [];
   HomeSongs? _becausePlayed;
   HomeSongs? _becauseSearched;
   bool _loading = false;
@@ -61,6 +62,7 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
 
   HomeFeed? get feed => _feed;
   List<Track> get picked => _picked;
+  List<HomeSongs> get dynamicMixes => _dynamicMixes;
   HomeSongs? get becausePlayed => _becausePlayed;
   HomeSongs? get becauseSearched => _becauseSearched;
 
@@ -120,6 +122,7 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
       await Future.wait([
         _loadFeed(langs, force: force, stale: stale),
         _loadPicked(stale),
+        _loadDynamicMixes(stale),
         _loadBecausePlayed(stale),
         _loadBecauseSearched(stale),
       ]);
@@ -160,6 +163,21 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
       _notify();
     } catch (e) {
       debugPrint('Picked for you failed: $e');
+    }
+  }
+
+  Future<void> _loadDynamicMixes(bool Function() stale) async {
+    if (!recommendation.personalization) {
+      _dynamicMixes = const [];
+      return;
+    }
+    try {
+      final mixes = await recommendation.dynamicMixes();
+      if (stale()) return;
+      _dynamicMixes = [for (final m in mixes) HomeSongs(m.title, m.tracks)];
+      _notify();
+    } catch (e) {
+      debugPrint('Dynamic mixes failed: $e');
     }
   }
 
@@ -213,7 +231,7 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
       final out = <Track>[];
       for (final t in [...hits.take(5), ...more, ...hits.skip(5)]) {
         if (blocked.contains(t.id)) continue;
-        if (out.any((o) => o.id == t.id || sameRecording(o, t))) continue;
+        if (out.any((o) => o.id == t.id || sameWork(o, t))) continue;
         out.add(t);
         if (out.length >= 16) break;
       }

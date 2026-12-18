@@ -12,10 +12,13 @@ import 'data/music_repository.dart';
 import 'state/accent_controller.dart';
 import 'state/library_controller.dart';
 import 'state/local_audio_controller.dart';
+import 'state/lyrics_controller.dart';
 import 'personalization/personalization_controller.dart';
 import 'recommendation/controller.dart';
 import 'state/home_controller.dart';
 import 'state/player_controller.dart';
+import 'state/stream_quality_controller.dart';
+import 'state/theme_mode_controller.dart';
 import 'ui/screens/splash_screen.dart';
 
 Future<void> main() async {
@@ -31,19 +34,33 @@ Future<void> main() async {
   );
 
   final library = await LibraryController.load();
+  final themeMode = await ThemeModeController.load();
+  final streamQuality = await StreamQualityController.load();
 
   runApp(
     MultiProvider(
       providers: [
         // Swap CloudMediaRepository for another MusicRepository to change the
         // music source — no UI changes needed.
-        Provider<MusicRepository>(create: (_) => CloudMediaRepository()),
+        ChangeNotifierProvider.value(value: streamQuality),
+        Provider<MusicRepository>(
+          create: (_) => CloudMediaRepository(quality: streamQuality),
+        ),
         Provider<LyricsRepository>(create: (_) => LyricsRepository()),
         ChangeNotifierProvider.value(value: library),
+        ChangeNotifierProvider.value(value: themeMode),
         ChangeNotifierProvider(
           create: (context) => PlayerController(
             onTrackStarted: library.addRecent,
             refreshTracks: context.read<MusicRepository>().refreshTracks,
+            streamQuality: streamQuality,
+          ),
+        ),
+        ChangeNotifierProvider(
+          lazy: false,
+          create: (context) => LyricsController(
+            repository: context.read<LyricsRepository>(),
+            player: context.read<PlayerController>(),
           ),
         ),
         ChangeNotifierProvider(
@@ -69,7 +86,7 @@ Future<void> main() async {
           )..start(),
         ),
         ChangeNotifierProvider(
-          create: (_) => LocalAudioController()..checkAndLoad(),
+          create: (_) => LocalAudioController(),
         ),
         // New accent color for every song, taken from its album art.
         ChangeNotifierProvider(

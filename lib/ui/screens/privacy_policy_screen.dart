@@ -1,13 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:provider/provider.dart';
 
 import '../../core/theme/app_theme.dart';
-import '../../personalization/personalization_controller.dart';
-import '../../recommendation/controller.dart';
-import '../navigation.dart';
 import '../widgets/common.dart';
 import '../widgets/motion.dart';
+import 'settings_screen.dart';
 
 /// In-app Privacy Policy screen matching the legal web policy layout.
 /// Features prominent boxed cards, section badges, and clear disclosures
@@ -74,12 +71,12 @@ class PrivacyPolicyScreen extends StatelessWidget {
                             border: Border.all(color: p.border),
                           ),
                           child: Text(
-                            'Effective: November 2026 • Version 1.1.0',
+                            'Effective: December 2026 • Version 1.3.0',
                             style: AppText.mono(11, color: p.muted),
                           ),
                         ),
                         const SizedBox(height: 20),
-                        const _RecommendationControls(),
+                        const _OpenSettingsCard(),
                         const SizedBox(height: 20),
                       ],
                     ),
@@ -95,9 +92,9 @@ class PrivacyPolicyScreen extends StatelessWidget {
                     children: [
                       _PillarTile(
                         icon: Icons.shield_outlined,
-                        title: 'Zero Data Collection',
+                        title: 'No User Accounts',
                         desc:
-                            'No user accounts. We never collect or store your name, email, phone, or identity.',
+                            'Zero sign-in required. We never collect or store your name, email, phone, or identity.',
                       ),
                       const SizedBox(height: 10),
                       _PillarTile(
@@ -189,7 +186,7 @@ class PrivacyPolicyScreen extends StatelessWidget {
                           _InsetCard(
                             title: 'Playlists & Liked Songs',
                             desc:
-                                'Saved locally in SQLite and SharedPreferences. Accessible only inside Melofy and never synced to external servers.',
+                                'Saved locally with SharedPreferences on this device. Accessible only inside Melofy and never synced to external servers.',
                           ),
                           const SizedBox(height: 10),
                           _InsetCard(
@@ -230,15 +227,15 @@ class PrivacyPolicyScreen extends StatelessWidget {
                           _BulletPoint(
                             title: 'Media Streaming',
                             desc:
-                                'Transmitted over encrypted TLS connections for track metadata and audio streams. No personal identifiers are attached.',
+                                'HTTPS requests for catalog search, metadata, and audio streams. Requests may include search text, song/artist ids, and a language preference cookie. No account identifiers are attached.',
                           ),
                           _BulletPoint(
                             title: 'Lyrics (LRCLIB)',
                             desc:
-                                'Synchronized lyrics are retrieved from open community database LRCLIB with track title and artist name only.',
+                                'Synchronized lyrics are retrieved from LRCLIB (title + artist). If unavailable, a plain-text fallback (lyrics.ovh) may be tried. Offline copies and timing offsets stay in a local SQLite lyrics cache.',
                           ),
                           _BulletPoint(
-                            title: 'Zero Ads',
+                            title: 'No Ads',
                             desc:
                                 'No advertising SDKs, banner networks, or tracking pixels.',
                           ),
@@ -529,69 +526,48 @@ class _SectionCard extends StatelessWidget {
   }
 }
 
-/// Top 3 Pillar Tiles
-/// Local controls for recommendation history. Nothing here leaves the device.
-class _RecommendationControls extends StatelessWidget {
-  const _RecommendationControls();
+/// Points users to Settings for personalization controls (moved out of Privacy).
+class _OpenSettingsCard extends StatelessWidget {
+  const _OpenSettingsCard();
 
   @override
   Widget build(BuildContext context) {
-    final rec = context.watch<RecommendationController>();
     final p = context.palette;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-      decoration: BoxDecoration(
-        color: p.surface,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: p.border),
+    return Pressable(
+      onTap: () => Navigator.of(context).push(
+        MaterialPageRoute<void>(builder: (_) => const SettingsScreen()),
       ),
-      child: Column(
-        children: [
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(
-              'Personalized recommendations',
-              style: AppText.ui(13, color: p.fg),
-            ),
-            value: rec.personalization,
-            onChanged: rec.setPersonalization,
-          ),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(
-              'Autoplay similar songs',
-              style: AppText.ui(13, color: p.fg),
-            ),
-            value: rec.autoplay,
-            onChanged: rec.setAutoplay,
-          ),
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text('Music languages', style: AppText.ui(13, color: p.fg)),
-            subtitle: Text(
-              context.watch<PersonalizationController>().summary,
-              style: AppText.ui(11.5, color: p.muted),
-            ),
-            trailing: Icon(Icons.chevron_right_rounded, color: p.muted),
-            onTap: context.openLanguages,
-          ),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton(
-              onPressed: () async {
-                await rec.reset();
-                if (context.mounted) {
-                  showSnack(context, 'Recommendation history cleared');
-                }
-              },
-              child: Text(
-                'Reset recommendations',
-                style: AppText.ui(13, color: p.fg),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+        decoration: BoxDecoration(
+          color: p.surface,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: p.border),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.settings_rounded, color: p.accentText, size: 20),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Personalization controls',
+                    style: AppText.ui(13, weight: FontWeight.w600, color: p.fg),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Languages, autoplay, and recommendation reset live in Settings.',
+                    style: AppText.ui(11.5, color: p.muted),
+                  ),
+                ],
               ),
             ),
-          ),
-        ],
+            Icon(Icons.chevron_right_rounded, color: p.muted),
+          ],
+        ),
       ),
     );
   }

@@ -68,6 +68,7 @@ class AccentController extends ChangeNotifier {
   }
 
   Future<void> _update(Track track) async {
+    if (_cache.length > 50) _cache.remove(_cache.keys.first);
     final colors = _cache[track.id] ??= await _fromArtwork(track);
     // A newer song may have started while the artwork was decoding.
     if (_trackId != track.id || colors == _colors) return;

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
@@ -24,28 +25,13 @@ class RecommendationEngine {
     required this.library,
     TasteBuilder? taste,
     Ranker? ranker,
-    Ranker? radioRanker,
   }) : taste = taste ?? TasteBuilder(),
-       ranker = ranker ?? const Ranker(),
-       radioRanker =
-           radioRanker ??
-           // Radio follows the catalog's similarity far more than long-term
-           // taste, so the queue stays close to what is playing.
-           const Ranker(
-             weights: RankWeights(
-               relevance: 0.45,
-               language: 0.12,
-               longTerm: 0.18,
-               session: 0.16,
-               discovery: 0.04,
-             ),
-           );
+       ranker = ranker ?? const Ranker();
 
   final MusicRepository repository;
   final LibraryController library;
   final TasteBuilder taste;
   final Ranker ranker;
-  final Ranker radioRanker;
   final collaborative = CollaborativeIndex();
   final sequential = SequentialModel();
 
@@ -54,6 +40,9 @@ class RecommendationEngine {
   Set<String> blockedArtists = {};
   String sessionId = '';
   bool personalization = true;
+  bool continuousPlay = false;
+  final Map<String, Track> knownTracks = {};
+  Map<String, Map<String, double>> persistedCoOccurrence = const {};
 
   /// The listener's languages, most important first. Wired by the controller
   /// to the personalization settings.
@@ -69,8 +58,38 @@ class RecommendationEngine {
 
   void ingest(List<RecEvent> next) {
     events = next;
+    _rememberLibraryTracks();
+    // Always rebuild from the full event log + library. Persisted
+    // co-occurrence is a snapshot for durability / future incremental work,
+    // not merged here (that would double-count on every ingest).
     collaborative.rebuild(events: events, library: library);
     sequential.rebuild(events);
+  }
+
+  void rememberTracks(Iterable<Track> tracks) {
+    for (final track in tracks) {
+      if (track.id.isNotEmpty) knownTracks[track.id] = track;
+    }
+  }
+
+  void _rememberLibraryTracks() {
+    rememberTracks([
+      ...library.liked,
+      ...library.recent,
+      for (final p in library.playlists) ...p.tracks,
+    ]);
+  }
+
+  Set<String> lessLikeArtists({Duration within = const Duration(days: 30)}) {
+    final cutoff = DateTime.now().subtract(within);
+    final out = <String>{};
+    for (final e in events) {
+      if (e.type != RecEventType.lessLikeThis) continue;
+      if (e.at.isBefore(cutoff)) continue;
+      final artist = (e.artist ?? '').split(',').first.trim().toLowerCase();
+      if (artist.isNotEmpty) out.add(artist);
+    }
+    return out;
   }
 
   TasteSnapshot snapshot() => taste.build(
@@ -140,16 +159,29 @@ class RecommendationEngine {
       return cached.tracks;
     }
 
+    // Radio follows the song that is playing. History and likes stay out of
+    // that list so a bhajan from earlier cannot steer a romantic queue.
     final seeds = <Track>[
       ?seed,
-      ...library.recent.take(6),
-      ...library.liked.take(6),
+      if (!(radio && seed != null)) ...library.recent.take(6),
+      if (!(radio && seed != null)) ...library.liked.take(6),
     ];
 
     final found = <String, Candidate>{};
     void consider(Track track, String source, double score) {
       if (track.id.isEmpty || track.streamUrl.isEmpty) return;
-      if (seed != null && sameRecording(seed, track)) return;
+      if (seed != null &&
+          (sameWork(seed, track) || nearDuplicateTitle(seed, track))) {
+        return;
+      }
+      if (radio && seed != null && songKindsConflict(seed, track)) return;
+      // Next-up is new songs. Anything already in listening history stays out.
+      if (radio && _isRecentHistory(track)) return;
+      if (found.values.any(
+        (c) => sameWork(c.track, track) || nearDuplicateTitle(c.track, track),
+      )) {
+        return;
+      }
       final existing = found[track.id];
       if (existing == null) {
         found[track.id] = Candidate(
@@ -175,15 +207,27 @@ class RecommendationEngine {
       }
     }
 
-    for (final track in library.liked) {
-      consider(track, 'library', 0.4);
+    // Liked songs and playlists are taste for For You. On radio they are
+    // history, and a liked bhajan would otherwise sit in a romantic queue.
+    if (!(radio && seed != null)) {
+      for (final track in library.liked) {
+        consider(track, 'library', 0.4);
+      }
+      for (final track in playlistNeighbors(library, {
+        ?seed?.id,
+        ...profile.likedIds,
+      })) {
+        consider(track, 'playlist', 0.5);
+      }
     }
-    for (final track in playlistNeighbors(library, {
-      ?seed?.id,
-      ...profile.likedIds,
-    })) {
-      consider(track, 'playlist', 0.5);
-    }
+
+    // Stage 2: local co-listening neighbors as candidates.
+    _coOccurrenceCandidates(
+      seed: seed,
+      profile: profile,
+      consider: consider,
+      history: !(radio && seed != null),
+    );
 
     if (seed != null) {
       await _seedCandidates(seed, artistName, considerAll);
@@ -232,7 +276,7 @@ class RecommendationEngine {
             interactionCount: 0,
           );
 
-    final ranked = (radio ? radioRanker : ranker).rank(
+    final ranked = ranker.rank(
       candidates: found.values.toList(),
       taste: effective,
       seeds: seeds,
@@ -243,7 +287,11 @@ class RecommendationEngine {
       limit: limit,
       languagePrefs: prefs,
       excludeIds: exclude,
+      continuousPlay: continuousPlay,
+      radio: radio,
+      lessLikeArtists: lessLikeArtists(),
     );
+    rememberTracks([for (final r in ranked) r.track]);
 
     // Cold start and empty personalization still return catalog results, but
     // never something the listener blocked or just skipped.
@@ -252,7 +300,12 @@ class RecommendationEngine {
         : [
             for (final c in found.values)
               if (!exclude.contains(c.track.id) &&
-                  !blockedTracks.contains(c.track.id))
+                  !blockedTracks.contains(c.track.id) &&
+                  !(radio && _isRecentHistory(c.track)) &&
+                  (seed == null ||
+                      (!sameWork(seed, c.track) &&
+                          !nearDuplicateTitle(seed, c.track) &&
+                          !(radio && songKindsConflict(seed, c.track)))))
                 RankedTrack(
                   track: c.track,
                   score: 0,
@@ -270,6 +323,75 @@ class RecommendationEngine {
   void clearCache() {
     _cache.clear();
     _feed = null;
+  }
+
+  /// Generative on-device mixes ranked through the same pipeline.
+  /// One ranked pool keeps Home refresh to a single candidate pass.
+  Future<List<({String id, String title, List<Track> tracks})>> dynamicMixes({
+    int limit = 14,
+  }) async {
+    final profile = snapshot();
+    final langs = languages();
+    final primary = langs.firstOrNull ?? 'hindi';
+    final primaryLabel = primary.isEmpty
+        ? 'Hits'
+        : '${primary[0].toUpperCase()}${primary.substring(1)}';
+    final label = profile.coldStart
+        ? 'Daily Mix 1'
+        : 'Daily Mix: $primaryLabel';
+
+    final pool = await recommend(limit: math.max(limit * 2, 24));
+    final daily = pool.take(limit).toList();
+    final focus = [
+      for (final r in pool)
+        if ((r.track.language ?? '').toLowerCase() == primary) r,
+    ].take(limit).toList();
+    final deep = ranker.diversify([
+      for (final r in pool)
+        if ((r.parts['discovery'] ?? 0) >= 0.45) r,
+    ], limit: limit);
+
+    List<Track> tracksOf(List<RankedTrack> ranked) => [
+      for (final r in ranked) r.track,
+    ];
+
+    return [
+      (id: 'daily_mix', title: label, tracks: tracksOf(daily)),
+      (
+        id: 'language_focus',
+        title: 'Language Focus · $primaryLabel',
+        tracks: tracksOf(focus.length >= 4 ? focus : daily),
+      ),
+      (
+        id: 'deep_cuts',
+        title: 'Deep Cuts',
+        tracks: tracksOf(
+          deep.length >= 4 ? deep : pool.reversed.take(limit).toList(),
+        ),
+      ),
+    ].where((m) => m.tracks.length >= 4).toList();
+  }
+
+  void _coOccurrenceCandidates({
+    required Track? seed,
+    required TasteSnapshot profile,
+    required void Function(Track track, String source, double score) consider,
+    required bool history,
+  }) {
+    final seeds = <String>{
+      ?seed?.id,
+      if (history) ...profile.likedIds.take(12),
+      if (history) ...profile.recentIds.take(12),
+    };
+    for (final id in seeds) {
+      final neighbors = collaborative.neighborsOf(id, limit: 8);
+      for (var i = 0; i < neighbors.length; i++) {
+        final track = knownTracks[neighbors[i]];
+        if (track == null) continue;
+        final score = 0.75 - (0.04 * i);
+        consider(track, 'cooccur', score.clamp(0.35, 0.75));
+      }
+    }
   }
 
   /// Language → weight in 0..1, most important first. With a [seed], radio
@@ -292,7 +414,7 @@ class RecommendationEngine {
   }
 
   /// Songs that must not come back: just skipped, the seed's own recording,
-  /// and, in radio, whatever was played in the last few minutes.
+  /// and, in radio, the whole listening history so Next is not a replay list.
   Set<String> _excluded({Track? seed, required bool radio}) {
     final out = <String>{?seed?.id};
     final cutoff = DateTime.now().subtract(const Duration(days: 14));
@@ -305,8 +427,17 @@ class RecommendationEngine {
           : (e.positionMs ?? 0) < dur * 0.5;
       if (early) out.add(e.trackId!);
     }
-    if (radio) out.addAll(library.recent.take(10).map((t) => t.id));
+    if (radio) out.addAll(library.recent.map((t) => t.id));
     return out;
+  }
+
+  /// True when [track] is (or is another release of) something already played.
+  bool _isRecentHistory(Track track) {
+    for (final past in library.recent) {
+      if (past.id == track.id) return true;
+      if (sameWork(past, track) || nearDuplicateTitle(past, track)) return true;
+    }
+    return false;
   }
 
   Future<void> _seedCandidates(
@@ -316,25 +447,13 @@ class RecommendationEngine {
   ) async {
     final seedLanguage = seed.language?.toLowerCase();
     final artist = artistName ?? _displayArtist(seed);
-    // Extra seeds in the same language steer the station without drifting to
-    // another one.
-    final companions = <Track>[];
-    final artists = <String>{ContentSimilarity.primaryArtist(seed)};
-    for (final t in [...library.recent, ...library.liked]) {
-      if (companions.length >= 2) break;
-      if (t.id == seed.id || t.id.startsWith('local_')) continue;
-      if (seedLanguage != null &&
-          (t.language ?? '').toLowerCase() != seedLanguage) {
-        continue;
-      }
-      if (!artists.add(ContentSimilarity.primaryArtist(t))) continue;
-      companions.add(t);
-    }
+    // Radio is only the song that is playing. History companions used to
+    // drag earlier listens (and their mood) into the station.
 
     final results = await Future.wait([
       _safe(
         () => repository.stationTracks(
-          [seed, ...companions],
+          [seed],
           language: seedLanguage,
           limit: 20,
         ),
@@ -445,9 +564,11 @@ class RecommendationEngine {
     required List<String> languages,
   }) {
     final queries = <String>[];
+    final seedKind = seed == null ? SongKind.unknown : songKind(seed);
     void add(String? q) {
       final text = q?.trim() ?? '';
       if (text.length < 2) return;
+      if (seed != null && kindsConflict(seedKind, textKind(text))) return;
       if (!queries.any((e) => e.toLowerCase() == text.toLowerCase())) {
         queries.add(text);
       }
@@ -456,7 +577,14 @@ class RecommendationEngine {
     final lang = languages.firstOrNull;
     add(artistName);
     add(seed == null ? null : _displayArtist(seed));
-    if (personalization && !profile.coldStart) {
+    if (seed != null) {
+      for (final q in siblingQueries(seed)) {
+        add(q);
+      }
+    }
+    // Old searches and favourite artists belong to For You. On a seeded
+    // queue they pull in whatever was played last, including another mood.
+    if (seed == null && personalization && !profile.coldStart) {
       final artists = profile.sessionArtists.entries.toList()
         ..sort((a, b) => b.value.compareTo(a.value));
       for (final e in artists.take(3)) {

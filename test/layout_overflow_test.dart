@@ -14,7 +14,11 @@ import 'package:music_app/recommendation/controller.dart';
 import 'package:music_app/state/accent_controller.dart';
 import 'package:music_app/state/home_controller.dart';
 import 'package:music_app/state/library_controller.dart';
+import 'package:music_app/state/local_audio_controller.dart';
+import 'package:music_app/state/lyrics_controller.dart';
 import 'package:music_app/state/player_controller.dart';
+import 'package:music_app/state/stream_quality_controller.dart';
+import 'package:music_app/state/theme_mode_controller.dart';
 import 'package:music_app/ui/navigation.dart';
 import 'package:music_app/ui/screens/artist_screen.dart';
 import 'package:music_app/ui/screens/home_shell.dart';
@@ -23,6 +27,8 @@ import 'package:music_app/ui/screens/now_playing_screen.dart';
 import 'package:music_app/ui/widgets/mini_player.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'support/in_memory_taste_store.dart';
 
 /// Renders every screen at small / large / landscape sizes and with a huge
 /// font scale; any RenderFlex overflow or other layout error fails the test.
@@ -137,6 +143,9 @@ class _FakeRepo implements MusicRepository {
     String? language,
     int limit = 20,
   }) async => _tracks.take(limit).toList();
+
+  @override
+  void clearCache() {}
 }
 
 class _NoLocation implements LocationSource {
@@ -147,7 +156,34 @@ class _NoLocation implements LocationSource {
 
 class _FakeLyrics implements LyricsRepository {
   @override
-  Future<Lyrics?> fetch(Track track) async => null;
+  Future<Lyrics?> fetch(Track track) async => Lyrics([
+        LyricLine(const Duration(seconds: 0), 'First line of the song'),
+        LyricLine(const Duration(seconds: 5), 'Second line keeps going'),
+        LyricLine(const Duration(seconds: 10), 'Third line for layout'),
+      ]);
+
+  @override
+  Future<List<LyricSearchHit>> search(String query, {int limit = 20}) async =>
+      const [];
+
+  @override
+  Future<void> prefetchQueue(
+    List<Track> queue,
+    int? currentIndex, {
+    int count = 2,
+  }) async {}
+
+  @override
+  Future<int> offsetMsFor(String trackId) async => 0;
+
+  @override
+  Future<void> setOffsetMs(String trackId, int offsetMs) async {}
+
+  @override
+  void invalidate(String trackId) {}
+
+  @override
+  Future<void> clearCache() async {}
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -212,8 +248,16 @@ Future<void> _pumpApp(
   addTearDown(tester.view.reset);
   addTearDown(tester.platformDispatcher.clearAllTestValues);
 
-  SharedPreferences.setMockInitialValues({});
+  SharedPreferences.setMockInitialValues({
+    // Skip splash → home delay: mark onboarded; hide Phase 3 taste banner.
+    'onboarded': true,
+    'taste_onboarded': true,
+    'taste_banner_dismissed': true,
+  });
+  final prefs = await SharedPreferences.getInstance();
   final library = await LibraryController.load();
+  final themeMode = ThemeModeController(prefs);
+  final streamQuality = StreamQualityController(prefs);
   for (final t in _tracks.take(5)) {
     library.addRecent(t);
     library.toggleLike(t);
@@ -226,7 +270,16 @@ Future<void> _pumpApp(
         Provider<MusicRepository>(create: (_) => _FakeRepo()),
         Provider<LyricsRepository>(create: (_) => _FakeLyrics()),
         ChangeNotifierProvider.value(value: library),
+        ChangeNotifierProvider.value(value: themeMode),
+        ChangeNotifierProvider.value(value: streamQuality),
         ChangeNotifierProvider<PlayerController>.value(value: player),
+        ChangeNotifierProvider(
+          lazy: false,
+          create: (context) => LyricsController(
+            repository: context.read<LyricsRepository>(),
+            player: player,
+          ),
+        ),
         ChangeNotifierProvider(
           create: (_) => PersonalizationController(
             location: _NoLocation(),
@@ -240,6 +293,7 @@ Future<void> _pumpApp(
             library: library,
             player: player,
             languageSettings: context.read<PersonalizationController>(),
+            store: memoryTasteStore(),
           )..start(),
         ),
         ChangeNotifierProvider(
@@ -251,6 +305,7 @@ Future<void> _pumpApp(
             personalization: context.read<PersonalizationController>(),
           )..start(),
         ),
+        ChangeNotifierProvider(create: (_) => LocalAudioController()),
         ChangeNotifierProvider(
           create: (context) =>
               AccentController(context.read<PlayerController>()),
@@ -263,8 +318,9 @@ Future<void> _pumpApp(
 }
 
 /// Lets entrances and transitions finish (looping animations never settle).
+/// Splash holds ~2.4s then fades to Home (~0.8s), so pump past that.
 Future<void> _settle(WidgetTester tester) async {
-  for (var i = 0; i < 20; i++) {
+  for (var i = 0; i < 45; i++) {
     await tester.pump(const Duration(milliseconds: 100));
   }
 }

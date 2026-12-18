@@ -4,13 +4,62 @@ import 'package:dart_des/dart_des.dart';
 import 'package:flutter/foundation.dart';
 import 'package:dio/dio.dart';
 
+import '../state/stream_quality_controller.dart';
 import 'models.dart';
 import 'music_repository.dart';
 
+class _CacheEntry<T> {
+  _CacheEntry(this.value, this.expiry);
+  final T value;
+  final DateTime expiry;
+
+  bool get isExpired => DateTime.now().isAfter(expiry);
+}
+
+class _BoundedLruCache<K, V> {
+  _BoundedLruCache({
+    this.maxEntries = 100,
+    this.ttl = const Duration(minutes: 15),
+  });
+
+  final int maxEntries;
+  final Duration ttl;
+  final _map = <K, _CacheEntry<V>>{};
+
+  V? get(K key) {
+    final entry = _map.remove(key);
+    if (entry == null) return null;
+    if (entry.isExpired) return null;
+    _map[key] = entry;
+    return entry.value;
+  }
+
+  void put(K key, V value) {
+    _map.remove(key);
+    if (_map.length >= maxEntries) {
+      _map.remove(_map.keys.first);
+    }
+    _map[key] = _CacheEntry<V>(value, DateTime.now().add(ttl));
+  }
+
+  void remove(K key) {
+    _map.remove(key);
+  }
+
+  void clear() {
+    _map.clear();
+  }
+}
+
 /// Cloud stream repository providing search, catalog, and metadata.
+///
+/// Talks to an unofficial third-party catalog HTTP API over Dio. Not a
+/// published pub.dev package — the endpoints can change or block clients
+/// without notice. Prefer a licensed [MusicRepository] for any public release.
 class CloudMediaRepository implements MusicRepository {
-  CloudMediaRepository({Dio? dio})
-    : _dio =
+  CloudMediaRepository({Dio? dio, StreamQualityController? quality})
+    : _quality = quality,
+      _dio =
           dio ??
           Dio(
             BaseOptions(
@@ -27,7 +76,9 @@ class CloudMediaRepository implements MusicRepository {
           );
 
   final Dio _dio;
-  final Map<String, Future<Object?>> _cache = {};
+  final StreamQualityController? _quality;
+  final _cache = _BoundedLruCache<String, Object>();
+  final _inFlightFutures = <String, Future<Object?>>{};
 
   static const _k = '38346591';
 
@@ -37,17 +88,33 @@ class CloudMediaRepository implements MusicRepository {
     );
   }
 
+  @override
+  void clearCache() {
+    _cache.clear();
+    _inFlightFutures.clear();
+  }
+
   Future<T> _cached<T>(String key, Future<T> Function() load) {
-    final existing = _cache[key];
-    if (existing != null) return existing.then((v) => v as T);
+    final cached = _cache.get(key);
+    if (cached is T) {
+      return Future<T>.value(cached);
+    }
+    final inFlight = _inFlightFutures[key];
+    if (inFlight != null) {
+      return inFlight.then((result) => result as T);
+    }
     final future = load();
-    _cache[key] = future;
-    future.then<void>(
-      (_) {},
+    _inFlightFutures[key] = future.then<Object?>((v) => v);
+    future.then(
+      (value) {
+        _cache.put(key, value as Object);
+      },
       onError: (Object _) {
         _cache.remove(key);
       },
-    );
+    ).whenComplete(() {
+      _inFlightFutures.remove(key);
+    });
     return future;
   }
 
@@ -713,8 +780,10 @@ class CloudMediaRepository implements MusicRepository {
         paddingType: DESPaddingType.PKCS7,
       );
       final decrypted = cipher.decrypt(encryptedBytes);
-      final url = utf8.decode(decrypted);
-      return url.replaceAll('_96', '_320');
+      final url = utf8.decode(decrypted).trim();
+      if (url.isEmpty) return null;
+      final preferred = _quality?.quality.tag ?? '_320';
+      return StreamQualityController.rewriteQuality(url, preferred);
     } catch (_) {
       return null;
     }

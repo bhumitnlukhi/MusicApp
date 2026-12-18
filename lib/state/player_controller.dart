@@ -6,6 +6,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 
 import '../data/models.dart';
+import 'stream_quality_controller.dart';
 
 /// Owns the single [AudioPlayer] and the play queue.
 ///
@@ -14,7 +15,11 @@ import '../data/models.dart';
 /// physically reordering the upcoming tracks (and restoring them on toggle
 /// off) rather than just_audio's shuffle mode, so there's one source of truth.
 class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
-  PlayerController({this.onTrackStarted, this.refreshTracks}) {
+  PlayerController({
+    this.onTrackStarted,
+    this.refreshTracks,
+    this.streamQuality,
+  }) {
     WidgetsBinding.instance.addObserver(this);
     _subs.addAll([
       _player.currentIndexStream.listen(_onIndexChanged),
@@ -23,9 +28,7 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
         notifyListeners();
       }),
       _player.loopModeStream.listen((_) => notifyListeners()),
-      _player.errorStream.listen((e) {
-        _errors.add("Couldn't play this song (${e.code})");
-      }),
+      _player.errorStream.listen(_onPlayerError),
     ]);
     _updateWidgetState();
   }
@@ -44,7 +47,9 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.detached) {
       _updateWidgetState();
-      _player.stop();
+      if (!isPlaying) {
+        _player.stop();
+      }
     } else if (state == AppLifecycleState.resumed) {
       _updateWidgetState();
     }
@@ -55,7 +60,22 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
   /// Re-issues expired stream urls before playback. Null plays tracks as-is.
   final Future<List<Track>> Function(List<Track> tracks)? refreshTracks;
 
-  final _player = AudioPlayer();
+  /// Optional bitrate ladder. When a stream fails, lower tags are tried.
+  final StreamQualityController? streamQuality;
+
+  /// Prevents recursive bitrate retries for the same track/url.
+  bool _retryingBitrate = false;
+
+  final _player = AudioPlayer(
+    audioLoadConfiguration: const AudioLoadConfiguration(
+      androidLoadControl: AndroidLoadControl(
+        minBufferDuration: Duration(seconds: 15),
+        maxBufferDuration: Duration(seconds: 50),
+        bufferForPlaybackDuration: Duration(seconds: 2),
+        bufferForPlaybackAfterRebufferDuration: Duration(seconds: 5),
+      ),
+    ),
+  );
   final _subs = <StreamSubscription<Object?>>[];
   final _errors = StreamController<String>.broadcast();
 
@@ -276,6 +296,63 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   // ---- internals -----------------------------------------------------------
+
+  Future<void> _onPlayerError(PlayerException e) async {
+    final track = current;
+    final quality = streamQuality;
+    if (track == null ||
+        quality == null ||
+        _retryingBitrate ||
+        track.id.startsWith('local_')) {
+      _errors.add("Couldn't play this song (${e.code})");
+      return;
+    }
+
+    final nextUrls = quality.fallbacksAfter(track.streamUrl);
+    if (nextUrls.isEmpty) {
+      _errors.add("Couldn't play this song (${e.code})");
+      return;
+    }
+
+    _retryingBitrate = true;
+    try {
+      for (final url in nextUrls) {
+        final idx = _index;
+        if (idx == null || idx >= _queue.length) break;
+        final updated = Track(
+          id: track.id,
+          title: track.title,
+          artist: track.artist,
+          album: track.album,
+          albumId: track.albumId,
+          imageUrl: track.imageUrl,
+          streamUrl: url,
+          duration: track.duration,
+          artistId: track.artistId,
+          playCount: track.playCount,
+          fetchedAt: DateTime.now(),
+          language: track.language,
+          year: track.year,
+          music: track.music,
+        );
+        _queue[idx] = updated;
+        try {
+          await _player.setAudioSources(
+            _queue.map(_source).toList(),
+            initialIndex: idx,
+          );
+          await _player.play();
+          debugPrint('Bitrate fallback succeeded: $url');
+          return;
+        } catch (retryError) {
+          debugPrint('Bitrate fallback failed ($url): $retryError');
+        }
+      }
+      _errors.add("Couldn't play this song (${e.code})");
+    } finally {
+      _retryingBitrate = false;
+    }
+  }
 
   void _onIndexChanged(int? index) {
     final armed = _acceptedIndex;

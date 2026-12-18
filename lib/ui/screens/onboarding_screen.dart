@@ -7,8 +7,8 @@ import '../../core/theme/app_theme.dart';
 import '../../state/library_controller.dart';
 import '../widgets/common.dart';
 import '../widgets/motion.dart';
-import 'home_shell.dart';
 import 'privacy_policy_screen.dart';
+import 'taste_onboarding_screen.dart';
 
 /// First-launch welcome screen (light).
 class OnboardingScreen extends StatelessWidget {
@@ -20,11 +20,11 @@ class OnboardingScreen extends StatelessWidget {
   Future<void> _start(BuildContext context) async {
     await context.read<LibraryController>().completeOnboarding();
     if (!context.mounted) return;
+    // Phase 3: welcome → taste quiz → home.
     Navigator.of(context).pushReplacement(
       PageRouteBuilder<void>(
         transitionDuration: const Duration(milliseconds: 700),
-        pageBuilder: (_, _, _) => const HomeShell(),
-        // Home zooms up out of the depth as it fades in.
+        pageBuilder: (_, _, _) => const TasteOnboardingScreen(),
         transitionsBuilder: (_, a, _, child) {
           final t = Motion.decelerate.transform(a.value);
           return FadeTransition(

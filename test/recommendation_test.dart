@@ -7,6 +7,7 @@ import 'package:music_app/recommendation/models.dart';
 import 'package:music_app/recommendation/ranker.dart';
 import 'package:music_app/recommendation/similarity.dart';
 import 'package:music_app/recommendation/taste.dart';
+import 'package:music_app/recommendation/up_next.dart';
 import 'package:music_app/state/library_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -54,6 +55,229 @@ Future<LibraryController> _library() async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('other releases of a song are the same work, a sibling song is not', () {
+    final chalisa = song(
+      '1',
+      title: 'Hanuman Chalisa',
+      artist: 'Sachet Tandon',
+    );
+    expect(
+      sameWork(
+        chalisa,
+        song('2', title: 'Hanuman Chalisa', artist: 'Anup Jalota'),
+      ),
+      isTrue,
+    );
+    expect(
+      sameWork(
+        chalisa,
+        song('3', title: 'Hanuman Chalisa (Lofi)', artist: 'Rasraj Ji Maharaj'),
+      ),
+      isTrue,
+    );
+    expect(
+      sameWork(
+        chalisa,
+        song(
+          '4',
+          title: 'Hanuman Chalisa (From "Hanuman")',
+          artist: 'Anup Jalota',
+        ),
+      ),
+      isTrue,
+    );
+    expect(
+      sameWork(
+        chalisa,
+        song('5', title: 'Hanumanchalisa', artist: 'Hariharan'),
+      ),
+      isTrue,
+    );
+    expect(
+      sameWork(
+        chalisa,
+        song('6', title: 'Shri Hanuman Chalisa by Shankar Mahadevan'),
+      ),
+      isTrue,
+    );
+    expect(
+      sameWork(
+        chalisa,
+        song(
+          '6b',
+          title: 'Hanuman Chalisa - Anup Jalota',
+          artist: 'Anup Jalota',
+        ),
+      ),
+      isTrue,
+    );
+    expect(
+      sameWork(
+        chalisa,
+        song(
+          '6c',
+          title: 'Hanuman Chalisa | Rasraj Ji Maharaj',
+          artist: 'Rasraj Ji Maharaj',
+        ),
+      ),
+      isTrue,
+    );
+    expect(
+      sameWork(
+        chalisa,
+        song('7', title: 'Hanuman Ashtak', artist: 'Hariharan'),
+      ),
+      isFalse,
+    );
+    expect(
+      sameWork(
+        chalisa,
+        song('8', title: 'Achyutam Keshavam', artist: 'Sachet Tandon'),
+      ),
+      isFalse,
+    );
+  });
+
+  test('a bhajan does not follow a romantic or ordinary song', () {
+    final romantic = song('r', title: 'Tum Hi Ho Romantic');
+    final film = song('f', title: 'Tum Hi Ho');
+    final bhajan = song('b', title: 'Hanuman Chalisa');
+    final love = song('l', title: 'Love Song');
+    expect(songKindsConflict(romantic, bhajan), isTrue);
+    expect(songKindsConflict(film, bhajan), isTrue);
+    expect(songKindsConflict(bhajan, love), isTrue);
+    expect(songKindsConflict(bhajan, song('ram', title: 'Ram Siya Ram')), isFalse);
+    expect(
+      siblingQueries(film).any((q) => q.contains('bhajan')),
+      isFalse,
+    );
+    expect(siblingQueries(bhajan), contains('hanuman bhajan'));
+
+    final next = UpNext.pick(
+      seed: romantic,
+      pool: [
+        bhajan,
+        love,
+        song('party', title: 'Party Song'),
+        song('plain', title: 'Kesariya'),
+      ],
+    );
+    expect(next.map((t) => t.id), ['l', 'plain']);
+  });
+
+  test('up next keeps the singer and related songs, not the same song', () {
+    final seed = song(
+      'seed',
+      title: 'Hanuman Chalisa',
+      artist: 'Sachet Tandon',
+    );
+    final next = UpNext.pick(
+      seed: seed,
+      pool: [
+        seed,
+        song('c1', title: 'Hanuman Chalisa', artist: 'Anup Jalota'),
+        song(
+          'c2',
+          title: 'Hanuman Chalisa (Lofi)',
+          artist: 'Rasraj Ji Maharaj',
+        ),
+        song('c3', title: 'Hanumanchalisa', artist: 'Shankar Mahadevan'),
+        song(
+          'c4',
+          title: 'Hanuman Chalisa - Anup Jalota',
+          artist: 'Anup Jalota',
+        ),
+        song('ashtak', title: 'Hanuman Ashtak', artist: 'Hariharan'),
+        song('baan', title: 'Bajrang Baan', artist: 'Anuradha Paudwal'),
+        song('ram', title: 'Ram Siya Ram', artist: 'Sachet Tandon'),
+        song('achyutam', title: 'Achyutam Keshavam', artist: 'Sachet Tandon'),
+        song('other', title: 'Kesariya', artist: 'Arijit Singh'),
+      ],
+    );
+    final ids = next.map((t) => t.id).toList();
+    expect(ids, isNot(contains('seed')));
+    expect(ids, isNot(contains('c1')));
+    expect(ids, isNot(contains('c2')));
+    expect(ids, isNot(contains('c3')));
+    expect(ids, isNot(contains('c4')));
+    expect(ids.first, 'ram');
+    expect(ids, containsAll(['ashtak', 'achyutam', 'ram']));
+    expect(ids.indexOf('ashtak'), lessThan(ids.indexOf('other')));
+    expect(ids.indexOf('baan'), greaterThan(ids.indexOf('ashtak')));
+  });
+
+  test('up next skips listening history even when the catalog returns it', () {
+    final seed = song('seed', title: 'Tum Hi Ho');
+    final next = UpNext.pick(
+      seed: seed,
+      pool: [
+        song('heard', title: 'Kesariya'),
+        song('fresh', title: 'Raabta'),
+        song('again', title: 'Kesariya (Lofi)', artist: 'Other'),
+      ],
+      avoid: [song('heard', title: 'Kesariya')],
+    );
+    expect(next.map((t) => t.id), ['fresh']);
+  });
+
+  test('a search page of only covers builds an empty local up-next', () {
+    final seed = song(
+      'seed',
+      title: 'Hanuman Chalisa',
+      artist: 'Sachet Tandon',
+    );
+    final next = UpNext.pick(
+      seed: seed,
+      pool: [
+        seed,
+        song('c1', title: 'Hanuman Chalisa', artist: 'Anup Jalota'),
+        song(
+          'c2',
+          title: 'Hanuman Chalisa (Lofi)',
+          artist: 'Rasraj Ji Maharaj',
+        ),
+        song(
+          'c3',
+          title: 'Hanuman Chalisa - Anup Jalota',
+          artist: 'Anup Jalota',
+        ),
+        song('c4', title: 'Shri Hanuman Chalisa by Shankar Mahadevan'),
+      ],
+    );
+    expect(next, isEmpty);
+  });
+
+  test('radio pool weaves seed artist with related and other artists', () {
+    // Mimics station/similar results after a search tap — not the search page.
+    final seed = song('seed', title: 'Kesariya', artist: 'Arijit Singh');
+    final next = UpNext.pick(
+      seed: seed,
+      pool: [
+        song('a1', title: 'Apna Bana Le', artist: 'Arijit Singh'),
+        song('a2', title: 'Satranga', artist: 'Arijit Singh'),
+        song('a3', title: 'Sajni', artist: 'Arijit Singh'),
+        song('a4', title: 'Humdard', artist: 'Arijit Singh'),
+        song('r1', title: 'Raataan Lambiyan', artist: 'Jubin Nautiyal'),
+        song('r2', title: 'Tere Hawale', artist: 'Arijit Singh'),
+        song('o1', title: 'Besharam Rang', artist: 'Shilpa Rao'),
+        song('o2', title: 'What Jhumka', artist: 'Arijit Singh'),
+        song('o3', title: 'Jhoome Jo Pathaan', artist: 'Arijit Singh'),
+        song('o4', title: 'Pasoori', artist: 'Ali Sethi'),
+      ],
+      limit: 8,
+    );
+    final ids = next.map((t) => t.id).toList();
+    expect(ids, isNot(contains('seed')));
+    expect(ids.first, 'a1');
+    // Seed artist leads but does not monopolize the queue.
+    final arijitCount = next
+        .where((t) => t.artist == 'Arijit Singh')
+        .length;
+    expect(arijitCount, lessThanOrEqualTo(3));
+    expect(ids, contains('o4'));
+    expect(ids, contains('r1'));
+  });
 
   test('metadata similarity prefers the same artist and language', () {
     final a = song('1', title: 'Kesariya');

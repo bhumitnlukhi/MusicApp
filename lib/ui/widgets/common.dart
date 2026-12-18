@@ -37,7 +37,7 @@ class Artwork extends StatelessWidget {
         : CachedNetworkImage(
             imageUrl: url,
             fit: BoxFit.cover,
-            memCacheWidth: size == null ? null : (size! * dpr).round(),
+            memCacheWidth: ((size ?? 320) * dpr).round(),
             placeholder: (_, _) => placeholder,
             errorWidget: (_, _, _) => placeholder,
             fadeInDuration: const Duration(milliseconds: 200),

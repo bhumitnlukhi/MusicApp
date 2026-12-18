@@ -19,6 +19,8 @@ import 'package:music_app/state/library_controller.dart';
 import 'package:music_app/state/player_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/in_memory_taste_store.dart';
+
 Track song(
   String id, {
   String artist = 'Arijit Singh',
@@ -62,6 +64,7 @@ class _Repo implements MusicRepository {
   _Repo({
     this.station = const [],
     this.similar = const [],
+    this.artistRadio = const [],
     this.trending = const [],
     this.charts = const [],
     this.search = const [],
@@ -70,7 +73,7 @@ class _Repo implements MusicRepository {
 
   List<Track> station;
   List<Track> similar;
-  List<Track> artistRadio = const [];
+  List<Track> artistRadio;
   List<Track> trending;
   List<PlaylistSummary> charts;
   List<Track> search;
@@ -453,6 +456,127 @@ void main() {
       expect(ids.first, 'st0');
     });
 
+    test('other versions of the same song are not the radio queue', () async {
+      final library = await _library();
+      final repo = _Repo(
+        station: [
+          song('c1', title: 'Hanuman Chalisa', artist: 'Anup Jalota'),
+          song(
+            'c2',
+            title: 'Hanuman Chalisa (Lofi)',
+            artist: 'Rasraj Ji Maharaj',
+          ),
+          song(
+            'c3',
+            title: 'Hanuman Chalisa (From "Hanuman")',
+            artist: 'Anup Jalota, Sanjeev-Ajay',
+          ),
+          song('c4', title: 'Hanumanchalisa', artist: 'Shankar Mahadevan'),
+        ],
+        similar: [song('ashtak', title: 'Hanuman Ashtak', artist: 'Hariharan')],
+        artistRadio: [
+          song('ram', title: 'Ram Siya Ram', artist: 'Sachet Tandon'),
+        ],
+        search: [
+          song('baan', title: 'Bajrang Baan', artist: 'Anuradha Paudwal'),
+          song(
+            'achyutam',
+            title: 'Achyutam Keshavam',
+            artist: 'Anuradha Paudwal',
+          ),
+        ],
+      );
+      final engine = RecommendationEngine(repository: repo, library: library)
+        ..ingest(const []);
+      final ranked = await engine.recommend(
+        seed: song('seed', title: 'Hanuman Chalisa', artist: 'Sachet Tandon'),
+        radio: true,
+        limit: 8,
+      );
+      final ids = ranked.map((r) => r.track.id).toList();
+      expect(ids, isNot(contains('c1')));
+      expect(ids, isNot(contains('c2')));
+      expect(ids, isNot(contains('c3')));
+      expect(ids, isNot(contains('c4')));
+      expect(ids, containsAll(['ashtak', 'ram', 'baan']));
+      expect(ids.indexOf('ram'), lessThan(3));
+      expect(repo.queries, contains('hanuman bhajan'));
+    });
+
+    test('a bhajan from history does not enter a romantic queue', () async {
+      final library = await _library();
+      library.addRecent(
+        song('hist', title: 'Hanuman Chalisa', artist: 'Anup Jalota'),
+      );
+      final repo = _Repo(
+        station: [
+          song('love', title: 'Raabta', artist: 'Arijit Singh'),
+          song('bhj', title: 'Shiv Bhajan', artist: 'Anup Jalota'),
+        ],
+        similar: [song('sim', title: 'Tum Se Hi', artist: 'Mohit Chauhan')],
+        search: [
+          song('searched', title: 'Om Jai Shiv Omkara Bhajan'),
+          song('ok', title: 'Phir Mohabbat'),
+        ],
+      );
+      final engine = RecommendationEngine(repository: repo, library: library)
+        ..languages = (() => const ['hindi'])
+        ..ingest([
+          RecEvent(
+            id: 'q',
+            type: RecEventType.searchPerformed,
+            at: DateTime.now(),
+            sessionId: 's',
+            query: 'hanuman bhajan',
+          ),
+        ]);
+      final ranked = await engine.recommend(
+        seed: song('seed', title: 'Tum Hi Ho', artist: 'Arijit Singh'),
+        radio: true,
+        limit: 8,
+      );
+      final ids = ranked.map((r) => r.track.id).toList();
+      expect(repo.stationSeeds.single, ['seed']);
+      expect(ids, isNot(contains('hist')));
+      expect(ids, isNot(contains('bhj')));
+      expect(ids, isNot(contains('searched')));
+      expect(repo.queries.any((q) => q.contains('bhajan')), isFalse);
+      expect(ids, containsAll(['love', 'sim']));
+    });
+
+    test('listening history songs are never queued as next', () async {
+      final library = await _library();
+      final heard = song('heard', title: 'Kesariya', artist: 'Arijit Singh');
+      final cover = song(
+        'cover',
+        title: 'Kesariya (Lofi)',
+        artist: 'Someone Else',
+      );
+      library.addRecent(heard);
+      final repo = _Repo(
+        station: [
+          heard,
+          cover,
+          song('fresh', title: 'Raabta', artist: 'Arijit Singh'),
+          ...songs('st', 6),
+        ],
+        similar: [song('sim', title: 'Tum Se Hi')],
+      );
+      final engine = RecommendationEngine(repository: repo, library: library)
+        ..languages = (() => const ['hindi'])
+        ..ingest(const []);
+      final ranked = await engine.recommend(
+        seed: song('seed', title: 'Tum Hi Ho'),
+        radio: true,
+        limit: 8,
+      );
+      final ids = ranked.map((r) => r.track.id).toList();
+      expect(repo.stationSeeds.single, ['seed']);
+      expect(ids, isNot(contains('heard')));
+      expect(ids, isNot(contains('cover')));
+      expect(ids, contains('fresh'));
+    });
+
     test('the seed itself and its alternate version are not queued', () async {
       final library = await _library();
       final repo = _Repo(
@@ -569,6 +693,7 @@ void main() {
         repository: repo,
         library: library,
         player: player,
+        store: memoryTasteStore(),
       );
       await controller.start();
       // Autoplay runs in the background after start.
@@ -618,6 +743,7 @@ void main() {
         library: library,
         player: _Player([song('x')]),
         languageSettings: settings,
+        store: memoryTasteStore(),
       );
       final home = HomeController(
         repository: repo,
@@ -657,6 +783,7 @@ void main() {
       expect(b.home.charts.first.id, 'h');
       expect(b.home.mixes.first.language, 'hindi');
       expect(b.home.hero.queries.first, 'hindi chill songs');
+      b.rec.dispose();
       b.home.dispose();
     });
 
@@ -672,6 +799,7 @@ void main() {
       );
       await b.home.start();
       expect(b.home.feed?.tracks.length, 4);
+      b.rec.dispose();
       b.home.dispose();
     });
 
@@ -693,6 +821,7 @@ void main() {
       expect(b.home.becauseSearched?.title, contains('arijit singh'));
       expect(repo.queries, contains('arijit singh'));
       expect(b.home.becauseSearched!.tracks.length, greaterThanOrEqualTo(4));
+      b.rec.dispose();
       b.home.dispose();
     });
 
@@ -705,6 +834,7 @@ void main() {
       await b.home.start();
       expect(b.home.becausePlayed, isNull);
       expect(b.home.becauseSearched, isNull);
+      b.rec.dispose();
       b.home.dispose();
     });
 
@@ -724,6 +854,7 @@ void main() {
         b.home.filters['New Releases']!.queries.first,
         'latest tamil songs',
       );
+      b.rec.dispose();
       b.home.dispose();
     });
   });

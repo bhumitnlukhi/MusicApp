@@ -15,8 +15,14 @@ class CollaborativeIndex {
   void rebuild({
     required List<RecEvent> events,
     required LibraryController library,
+    Map<String, Map<String, double>>? persisted,
   }) {
     _neighbors.clear();
+    if (persisted != null) {
+      for (final entry in persisted.entries) {
+        _neighbors[entry.key] = Map<String, double>.from(entry.value);
+      }
+    }
     final sessions = <String, List<String>>{};
     for (final event in events) {
       final id = event.trackId;
@@ -35,6 +41,23 @@ class CollaborativeIndex {
       _link([for (final t in playlist.tracks) t.id]);
     }
     _link([for (final t in library.liked) t.id], weight: 1.4);
+  }
+
+  /// Snapshot for SQLite persistence (undirected pairs).
+  Map<String, Map<String, double>> exportGraph() {
+    final out = <String, Map<String, double>>{};
+    for (final entry in _neighbors.entries) {
+      out[entry.key] = Map<String, double>.from(entry.value);
+    }
+    return out;
+  }
+
+  void loadGraph(Map<String, Map<String, double>> graph) {
+    _neighbors
+      ..clear()
+      ..addAll({
+        for (final e in graph.entries) e.key: Map<String, double>.from(e.value),
+      });
   }
 
   void _link(List<String> ids, {double weight = 1}) {

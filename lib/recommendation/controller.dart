@@ -1,10 +1,11 @@
 import 'dart:async';
-import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../data/db/app_database.dart';
 import '../data/models.dart';
 import '../data/music_repository.dart';
 import '../personalization/personalization_controller.dart';
@@ -14,17 +15,19 @@ import 'engine.dart';
 import 'models.dart';
 import 'ranker.dart';
 import 'similarity.dart';
+import 'up_next.dart';
 
-/// On-device recommendation state. Events and the taste profile stay in
-/// local preferences. Nothing here is uploaded.
+/// On-device recommendation state. Events and taste live in SQLite.
+/// Nothing here is uploaded.
 class RecommendationController extends ChangeNotifier {
   RecommendationController({
     required this.repository,
     required this.library,
     required this.player,
     this.languageSettings,
-  }) : engine = RecommendationEngine(repository: repository, library: library) {
-    // Languages feed the engine; what is played feeds the languages back.
+    TasteStore? store,
+  }) : store = store ?? TasteStore(),
+       engine = RecommendationEngine(repository: repository, library: library) {
     final settings = languageSettings;
     if (settings != null) {
       engine.languages = () => settings.languages;
@@ -38,23 +41,27 @@ class RecommendationController extends ChangeNotifier {
   final PlayerController player;
   final PersonalizationController? languageSettings;
   final RecommendationEngine engine;
+  final TasteStore store;
 
-  static const _kEvents = 'rec_events';
-  static const _kBlockedTracks = 'rec_blocked_tracks';
-  static const _kBlockedArtists = 'rec_blocked_artists';
   static const _kPersonalization = 'rec_personalization';
   static const _kAutoplay = 'rec_autoplay';
-  static const _maxEvents = 1500;
+  static const _kTasteOnboarded = 'taste_onboarded';
+  static const _kTasteBannerDismissed = 'taste_banner_dismissed';
 
   final List<RecEvent> _events = [];
+  final List<RecEvent> _pendingWrites = [];
   final Set<String> _blockedTracks = {};
   final Set<String> _blockedArtists = {};
   final Set<String> _likedSnapshot = {};
   final Set<String> _shown = {};
+  final Map<String, RankedTrack> _explanations = {};
 
   SharedPreferences? _prefs;
+  TasteProfile _tasteProfile = TasteProfile.empty;
   bool personalization = true;
   bool autoplay = true;
+  bool tasteOnboarded = false;
+  bool tasteBannerDismissed = false;
   String sessionId = '';
   DateTime _sessionTouched = DateTime.now();
 
@@ -65,8 +72,13 @@ class RecommendationController extends ChangeNotifier {
   bool _completedCurrent = false;
   bool _filling = false;
   Timer? _flush;
+  Timer? _coFlush;
+  int _playsInSession = 0;
 
   List<RecEvent> get events => List.unmodifiable(_events);
+  TasteProfile get tasteProfile => _tasteProfile;
+  Set<String> get blockedTracks => Set.unmodifiable(_blockedTracks);
+  Set<String> get blockedArtists => Set.unmodifiable(_blockedArtists);
 
   Future<void>? _starting;
 
@@ -77,18 +89,28 @@ class RecommendationController extends ChangeNotifier {
     _prefs = await SharedPreferences.getInstance();
     personalization = _prefs!.getBool(_kPersonalization) ?? true;
     autoplay = _prefs!.getBool(_kAutoplay) ?? true;
-    _blockedTracks.addAll(_prefs!.getStringList(_kBlockedTracks) ?? const []);
-    _blockedArtists.addAll(_prefs!.getStringList(_kBlockedArtists) ?? const []);
-    final raw = _prefs!.getString(_kEvents);
-    if (raw != null) {
-      try {
-        for (final item in jsonDecode(raw) as List) {
-          _events.add(RecEvent.fromJson(item as Map<String, dynamic>));
-        }
-      } catch (e) {
-        debugPrint('Discarding corrupt recommendation events: $e');
-      }
+    tasteOnboarded = _prefs!.getBool(_kTasteOnboarded) ?? false;
+    tasteBannerDismissed = _prefs!.getBool(_kTasteBannerDismissed) ?? false;
+
+    await store.importLegacyPrefs(_prefs);
+    final loaded = await store.loadRecentEvents(limit: TasteStore.softEventCap);
+    _events
+      ..clear()
+      ..addAll(loaded);
+    final blocks = await store.loadBlocks();
+    _blockedTracks
+      ..clear()
+      ..addAll(blocks.tracks);
+    _blockedArtists
+      ..clear()
+      ..addAll(blocks.artists);
+    _tasteProfile = await store.loadTasteProfile();
+    if (_tasteProfile.isComplete) {
+      tasteOnboarded = true;
+      await _prefs?.setBool(_kTasteOnboarded, true);
     }
+    engine.persistedCoOccurrence = await store.loadCoOccurrences();
+
     _likedSnapshot.addAll(library.liked.map((t) => t.id));
     _touchSession();
     engine
@@ -104,11 +126,13 @@ class RecommendationController extends ChangeNotifier {
       if (player.current?.id == _playingId) _heard = pos;
     });
     _onPlayer();
+    notifyListeners();
   }
 
   Future<List<Track>> forYou({int limit = 24}) async {
     await start();
     final ranked = await engine.recommend(limit: limit);
+    _cacheExplanations(ranked);
     _recordShown(ranked);
     return [for (final r in ranked) r.track];
   }
@@ -120,8 +144,32 @@ class RecommendationController extends ChangeNotifier {
       limit: limit,
       radio: true,
     );
+    _cacheExplanations(ranked);
     _recordShown(ranked);
     return [for (final r in ranked) r.track];
+  }
+
+  Future<List<({String id, String title, List<Track> tracks})>>
+  dynamicMixes() async {
+    await start();
+    if (!personalization) return const [];
+    final mixes = await engine.dynamicMixes();
+    for (final mix in mixes) {
+      engine.rememberTracks(mix.tracks);
+    }
+    return mixes;
+  }
+
+  RankedTrack? explanationFor(String trackId) => _explanations[trackId];
+
+  List<({String artist, double score})> topArtists({int limit = 8}) {
+    final snapshot = engine.snapshot();
+    final entries = snapshot.longArtists.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    return [
+      for (final e in entries.take(limit))
+        if (e.value > 0) (artist: _titleCase(e.key), score: e.value),
+    ];
   }
 
   void recordSearch(String query) {
@@ -159,13 +207,160 @@ class RecommendationController extends ChangeNotifier {
     );
   }
 
+  /// Plays [seed] now and fills Up Next like YouTube / Spotify radio.
+  ///
+  /// Only the tapped song starts. The search result page is never the queue —
+  /// Next comes from station / similar / artist radio seeded by [seed], then
+  /// ordered so the same singer and related songs lead without flooding one
+  /// artist. Same-work covers and listening history stay out.
+  Future<void> playFromSearch(Track seed) async {
+    await playSeedRadio(seed);
+  }
+
+  /// Starts [seed] alone, then appends recommended tracks for continuous play.
+  Future<void> playSeedRadio(Track seed) async {
+    _filling = true;
+    try {
+      await player.playTracks([seed]);
+      if (player.current?.id != seed.id) return;
+      await _appendRadioUpNext(seed, limit: 12, maxQueue: 13);
+    } catch (e) {
+      debugPrint('Radio queue failed: $e');
+    } finally {
+      _filling = false;
+    }
+  }
+
+  /// Appends radio picks after the current song without replacing playback.
+  Future<void> _appendRadioUpNext(
+    Track seed, {
+    required int limit,
+    required int maxQueue,
+  }) async {
+    final radioTracks = await radio(seed, limit: math.max(limit + 4, 16));
+    if (player.current?.id != seed.id) return;
+
+    final history = library.recent;
+    final next = UpNext.pick(
+      seed: seed,
+      pool: radioTracks,
+      limit: limit,
+      avoid: history,
+    );
+
+    final queuedTracks = List<Track>.of(player.queue);
+    final queued = {for (final t in queuedTracks) t.id};
+    for (final track in next) {
+      if (queuedTracks.length >= maxQueue) break;
+      if (queued.contains(track.id)) continue;
+      if (engine.blockedTracks.contains(track.id)) continue;
+      if (queuedTracks.any(
+        (q) => sameWork(q, track) || nearDuplicateTitle(q, track),
+      )) {
+        continue;
+      }
+      if (songKindsConflict(seed, track)) continue;
+      if (_fromHistory(track, history)) continue;
+      await player.addToQueue(track);
+      queued.add(track.id);
+      queuedTracks.add(track);
+    }
+  }
+
   void markNotInterested(Track track) {
     _blockedTracks.add(track.id);
     _add(RecEventType.notInterested, track: track, source: 'actions');
-    _persistBlocks();
+    unawaited(_persistBlocks());
     engine.clearCache();
     notifyListeners();
   }
+
+  void lessLikeThis(Track track) {
+    _add(RecEventType.lessLikeThis, track: track, source: 'actions');
+    engine.clearCache();
+    notifyListeners();
+  }
+
+  void hideArtist(Track track) {
+    final artist = ContentSimilarity.primaryArtist(track);
+    if (artist.isEmpty) return;
+    _blockedArtists.add(artist);
+    _add(RecEventType.hideArtist, track: track, source: 'actions');
+    unawaited(_persistBlocks());
+    engine.clearCache();
+    notifyListeners();
+  }
+
+  Future<void> unblockArtist(String artist) async {
+    final key = artist.trim().toLowerCase();
+    _blockedArtists.remove(key);
+    await _persistBlocks();
+    engine
+      ..blockedArtists = _blockedArtists
+      ..clearCache();
+    notifyListeners();
+  }
+
+  Future<void> unblockTrack(String trackId) async {
+    _blockedTracks.remove(trackId);
+    await _persistBlocks();
+    engine
+      ..blockedTracks = _blockedTracks
+      ..clearCache();
+    notifyListeners();
+  }
+
+  Future<void> completeTasteOnboarding(TasteProfile profile) async {
+    final completed = TasteProfile(
+      languages: profile.languages,
+      artistIds: profile.artistIds,
+      artistNames: profile.artistNames,
+      genres: profile.genres,
+      completedAt: DateTime.now(),
+    );
+    _tasteProfile = completed;
+    await store.saveTasteProfile(completed);
+    tasteOnboarded = true;
+    await _prefs?.setBool(_kTasteOnboarded, true);
+
+    final settings = languageSettings;
+    if (settings != null && completed.languages.isNotEmpty) {
+      await settings.setManualLanguages(completed.languages);
+    }
+
+    for (final name in completed.artistNames) {
+      _add(RecEventType.tasteSeed, artist: name, source: 'onboarding');
+      _add(RecEventType.artistFollowed, artist: name, source: 'onboarding');
+    }
+    for (final genre in completed.genres) {
+      _add(
+        RecEventType.searchPerformed,
+        query: '${completed.languages.firstOrNull ?? ''} $genre'.trim(),
+        source: 'onboarding',
+      );
+    }
+    engine.clearCache();
+    notifyListeners();
+  }
+
+  Future<void> retakeTasteOnboarding() async {
+    await store.clearTasteProfile();
+    _tasteProfile = TasteProfile.empty;
+    tasteOnboarded = false;
+    tasteBannerDismissed = false;
+    await _prefs?.setBool(_kTasteOnboarded, false);
+    await _prefs?.setBool(_kTasteBannerDismissed, false);
+    notifyListeners();
+  }
+
+  Future<void> dismissTasteBanner() async {
+    tasteBannerDismissed = true;
+    await _prefs?.setBool(_kTasteBannerDismissed, true);
+    notifyListeners();
+  }
+
+  bool get showTasteBanner =>
+      !tasteOnboarded && !tasteBannerDismissed && personalization;
 
   Future<void> setPersonalization(bool enabled) async {
     personalization = enabled;
@@ -186,17 +381,21 @@ class RecommendationController extends ChangeNotifier {
   /// playback queue stay as they are.
   Future<void> reset() async {
     _events.clear();
+    _pendingWrites.clear();
     _blockedTracks.clear();
     _blockedArtists.clear();
     _shown.clear();
+    _explanations.clear();
+    _tasteProfile = TasteProfile.empty;
+    tasteOnboarded = false;
+    await store.clearAll();
+    await _prefs?.setBool(_kTasteOnboarded, false);
     engine
+      ..persistedCoOccurrence = const {}
       ..blockedTracks = _blockedTracks
       ..blockedArtists = _blockedArtists
       ..ingest(_events)
       ..clearCache();
-    await _prefs?.remove(_kEvents);
-    await _prefs?.remove(_kBlockedTracks);
-    await _prefs?.remove(_kBlockedArtists);
     notifyListeners();
   }
 
@@ -234,11 +433,6 @@ class RecommendationController extends ChangeNotifier {
       _likedSnapshot.remove(id);
       _add(RecEventType.trackUnliked, trackId: id, source: 'library');
     }
-    for (final playlist in library.playlists) {
-      // Saves are recorded from the playlist callback path via trackSaved
-      // when the count grows. Diffing every notify would double-count likes.
-      if (playlist.tracks.isEmpty) continue;
-    }
     engine.ingest(_events);
   }
 
@@ -268,6 +462,8 @@ class RecommendationController extends ChangeNotifier {
       _playingId = track.id;
       _heard = Duration.zero;
       _completedCurrent = false;
+      _playsInSession++;
+      engine.continuousPlay = _playsInSession >= 2;
       _add(
         replay ? RecEventType.trackReplayed : RecEventType.trackStarted,
         track: track,
@@ -336,7 +532,10 @@ class RecommendationController extends ChangeNotifier {
           (e.artist ?? '').split(',').first.trim().toLowerCase() == artist &&
           (e.positionMs ?? 0) < 30000,
     );
-    if (skips.length >= 4) _blockedArtists.add(artist);
+    if (skips.length >= 4) {
+      _blockedArtists.add(artist);
+      unawaited(_persistBlocks());
+    }
   }
 
   Future<void> _maybeFill() async {
@@ -346,22 +545,8 @@ class RecommendationController extends ChangeNotifier {
     _filling = true;
     try {
       final seed = player.current!;
-      final next = await radio(seed, limit: 10);
-      // The player may have moved on while the request was running.
-      if (player.current?.id != seed.id) return;
-      final queue = player.queue;
-      final queued = {for (final t in queue) t.id};
-      var added = 0;
-      for (final track in next) {
-        if (added >= 8) break;
-        if (queued.contains(track.id)) continue;
-        if (engine.blockedTracks.contains(track.id)) continue;
-        // Same song under another title ("(From …)" versions) is a repeat.
-        if (queue.any((q) => sameRecording(q, track))) continue;
-        await player.addToQueue(track);
-        queued.add(track.id);
-        added++;
-      }
+      final before = player.queue.length;
+      await _appendRadioUpNext(seed, limit: 10, maxQueue: before + 8);
     } catch (e) {
       debugPrint('Autoplay fill failed: $e');
     } finally {
@@ -375,15 +560,36 @@ class RecommendationController extends ChangeNotifier {
     final seed = player.current;
     if (seed == null) return;
     try {
-      final next = await radio(seed, limit: 12);
-      final fresh = [
-        for (final t in next)
-          if (t.id != seed.id) t,
-      ];
+      final next = await radio(seed, limit: 16);
+      final fresh = UpNext.pick(
+        seed: seed,
+        pool: next,
+        limit: 12,
+        avoid: library.recent,
+      );
       if (fresh.isEmpty) return;
       await player.playTracks(fresh);
     } catch (e) {
       debugPrint('Autoplay continue failed: $e');
+    }
+  }
+
+  static bool _fromHistory(Track track, List<Track> history) => history.any(
+    (past) =>
+        past.id == track.id ||
+        sameWork(past, track) ||
+        nearDuplicateTitle(past, track),
+  );
+
+  void _cacheExplanations(List<RankedTrack> ranked) {
+    for (final item in ranked) {
+      _explanations[item.track.id] = item;
+    }
+    if (_explanations.length > 200) {
+      final keys = _explanations.keys.take(_explanations.length - 200).toList();
+      for (final key in keys) {
+        _explanations.remove(key);
+      }
     }
   }
 
@@ -411,8 +617,6 @@ class RecommendationController extends ChangeNotifier {
   }) {
     _touchSession();
     final id = track?.id ?? trackId;
-    // Same signal for the same song in the same session within a few seconds
-    // is one event.
     final now = DateTime.now();
     final duplicate = _events.reversed
         .take(12)
@@ -426,25 +630,24 @@ class RecommendationController extends ChangeNotifier {
         );
     if (duplicate) return;
 
-    _events.add(
-      RecEvent(
-        id: '${now.microsecondsSinceEpoch}-${_events.length}',
-        type: type,
-        at: now,
-        sessionId: sessionId,
-        trackId: id,
-        artistId: track?.artistId ?? artistId,
-        artist: track?.artist ?? artist,
-        query: query,
-        positionMs: positionMs,
-        durationMs: durationMs ?? track?.duration.inMilliseconds,
-        source: source,
-        language: track?.language?.toLowerCase(),
-      ),
+    final event = RecEvent(
+      id: '${now.microsecondsSinceEpoch}-${_events.length}',
+      type: type,
+      at: now,
+      sessionId: sessionId,
+      trackId: id,
+      artistId: track?.artistId ?? artistId,
+      artist: track?.artist ?? artist,
+      query: query,
+      positionMs: positionMs,
+      durationMs: durationMs ?? track?.duration.inMilliseconds,
+      source: source,
+      language: track?.language?.toLowerCase(),
     );
-    if (_events.length > _maxEvents) {
-      _events.removeRange(0, _events.length - _maxEvents);
-    }
+    _events.add(event);
+    _pendingWrites.add(event);
+    if (track != null) engine.rememberTracks([track]);
+
     engine
       ..sessionId = sessionId
       ..ingest(_events);
@@ -456,6 +659,8 @@ class RecommendationController extends ChangeNotifier {
     if (sessionId.isEmpty ||
         now.difference(_sessionTouched) > const Duration(minutes: 30)) {
       sessionId = now.microsecondsSinceEpoch.toString();
+      _playsInSession = 0;
+      engine.continuousPlay = false;
     }
     _sessionTouched = now;
   }
@@ -466,25 +671,54 @@ class RecommendationController extends ChangeNotifier {
   }
 
   Future<void> _flushNow() async {
-    final prefs = _prefs;
-    if (prefs == null) return;
-    await prefs.setString(
-      _kEvents,
-      jsonEncode([for (final e in _events) e.toJson()]),
-    );
+    if (_pendingWrites.isEmpty) return;
+    final batch = List<RecEvent>.from(_pendingWrites);
+    _pendingWrites.clear();
+    try {
+      await store.insertEvents(batch);
+      await store.pruneEvents();
+      _scheduleCoOccurrencePersist();
+    } catch (e) {
+      debugPrint('TasteStore flush failed: $e');
+      _pendingWrites.insertAll(0, batch);
+    }
+  }
+
+  void _scheduleCoOccurrencePersist() {
+    _coFlush?.cancel();
+    _coFlush = Timer(const Duration(seconds: 2), () async {
+      try {
+        final graph = engine.collaborative.exportGraph();
+        await store.replaceCoOccurrences(graph);
+        engine.persistedCoOccurrence = graph;
+      } catch (e) {
+        debugPrint('Co-occurrence persist failed: $e');
+      }
+    });
   }
 
   Future<void> _persistBlocks() async {
-    await _prefs?.setStringList(_kBlockedTracks, _blockedTracks.toList());
-    await _prefs?.setStringList(_kBlockedArtists, _blockedArtists.toList());
+    engine
+      ..blockedTracks = _blockedTracks
+      ..blockedArtists = _blockedArtists;
+    await store.replaceBlocks(tracks: _blockedTracks, artists: _blockedArtists);
   }
+
+  static String _titleCase(String s) => s
+      .split(' ')
+      .map((w) => w.isEmpty ? w : w[0].toUpperCase() + w.substring(1))
+      .join(' ');
 
   @override
   void dispose() {
     _flush?.cancel();
+    _coFlush?.cancel();
+    _pendingWrites.clear();
     library.removeListener(_onLibrary);
     player.removeListener(_onPlayer);
     unawaited(_positionSub?.cancel());
+    // Leave TasteStore open — pending/batched writes and hot reload must not
+    // race a closed sqflite handle. Process exit closes the DB file.
     super.dispose();
   }
 }

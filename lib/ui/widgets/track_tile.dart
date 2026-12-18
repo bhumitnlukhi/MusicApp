@@ -8,6 +8,7 @@ import '../../recommendation/controller.dart';
 import '../../state/player_controller.dart';
 import '../navigation.dart';
 import 'common.dart';
+import 'explainability_bottom_sheet.dart';
 import 'motion.dart';
 
 /// A song row: optional number, artwork, title/subtitle and a "…" menu.
@@ -176,6 +177,7 @@ Future<void> showTrackActions(
 
   return showModalBottomSheet<void>(
     context: context,
+    isScrollControlled: true,
     builder: (sheet) {
       final p = sheet.palette;
       final liked = library.isLiked(track.id);
@@ -192,87 +194,104 @@ Future<void> showTrackActions(
           );
 
       return SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-              child: Row(
-                children: [
-                  Artwork(url: track.imageUrl, size: 48),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          track.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppText.ui(
-                            15,
-                            weight: FontWeight.w600,
-                            color: p.fg,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(sheet).height * 0.72,
+          ),
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                child: Row(
+                  children: [
+                    Artwork(url: track.imageUrl, size: 48),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            track.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppText.ui(
+                              15,
+                              weight: FontWeight.w600,
+                              color: p.fg,
+                            ),
                           ),
-                        ),
-                        Text(
-                          track.artist,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppText.ui(12, color: p.muted),
-                        ),
-                      ],
+                          Text(
+                            track.artist,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppText.ui(12, color: p.muted),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-            Divider(color: p.border),
-            action(Icons.playlist_play_rounded, 'Play next', () {
-              player.playNext(track);
-              showSnack(screen, 'Playing next');
-            }),
-            action(Icons.queue_music_rounded, 'Add to queue', () {
-              player.addToQueue(track);
-              showSnack(screen, 'Added to queue');
-            }),
-            action(
-              liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-              liked ? 'Remove from Liked Songs' : 'Add to Liked Songs',
-              () => library.toggleLike(track),
-            ),
-            action(
-              Icons.playlist_add_rounded,
-              'Add to playlist',
-              () => showAddToPlaylist(screen, track),
-            ),
-            action(
-              Icons.thumb_down_alt_outlined,
-              'Not interested',
-              () => screen.read<RecommendationController>().markNotInterested(
-                track,
-              ),
-            ),
-            if (onRemove != null)
+              Divider(color: p.border),
+              action(Icons.playlist_play_rounded, 'Play next', () {
+                player.playNext(track);
+                showSnack(screen, 'Playing next');
+              }),
+              action(Icons.queue_music_rounded, 'Add to queue', () {
+                player.addToQueue(track);
+                showSnack(screen, 'Added to queue');
+              }),
               action(
-                Icons.remove_circle_outline_rounded,
-                'Remove from this playlist',
-                onRemove,
+                liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+                liked ? 'Remove from Liked Songs' : 'Add to Liked Songs',
+                () => library.toggleLike(track),
               ),
-            if (track.artistId != null)
               action(
-                Icons.person_outline_rounded,
-                'Go to artist',
-                () => screen.openArtist(track.artistId!),
+                Icons.playlist_add_rounded,
+                'Add to playlist',
+                () => showAddToPlaylist(screen, track),
               ),
-            if (track.albumId.isNotEmpty)
               action(
-                Icons.album_outlined,
-                'Go to album',
-                () => screen.openAlbum(track.albumId),
+                Icons.help_outline_rounded,
+                'Why this song?',
+                () => showWhyThisSong(screen, track),
               ),
-            const SizedBox(height: 8),
-          ],
+              action(Icons.thumb_down_alt_outlined, 'Not interested', () {
+                screen.read<RecommendationController>().markNotInterested(
+                  track,
+                );
+                showSnack(screen, 'We\'ll show this less');
+              }),
+              action(Icons.heart_broken_outlined, 'Less like this', () {
+                screen.read<RecommendationController>().lessLikeThis(track);
+                showSnack(screen, 'Got it — less like this');
+              }),
+              action(Icons.person_off_outlined, 'Don\'t play this artist', () {
+                screen.read<RecommendationController>().hideArtist(track);
+                showSnack(screen, 'Artist hidden from recommendations');
+              }),
+              if (onRemove != null)
+                action(
+                  Icons.remove_circle_outline_rounded,
+                  'Remove from this playlist',
+                  onRemove,
+                ),
+              if (track.artistId != null)
+                action(
+                  Icons.person_outline_rounded,
+                  'Go to artist',
+                  () => screen.openArtist(track.artistId!),
+                ),
+              if (track.albumId.isNotEmpty)
+                action(
+                  Icons.album_outlined,
+                  'Go to album',
+                  () => screen.openAlbum(track.albumId),
+                ),
+              const SizedBox(height: 8),
+            ],
+          ),
         ),
       );
     },

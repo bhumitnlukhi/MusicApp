@@ -8,6 +8,8 @@ import 'screens/lyrics_screen.dart';
 import 'screens/now_playing_screen.dart';
 import 'screens/privacy_policy_screen.dart';
 import 'screens/queue_screen.dart';
+import 'screens/settings_screen.dart';
+import 'screens/taste_onboarding_screen.dart';
 import 'widgets/motion.dart';
 
 /// One place for all screen-to-screen navigation.
@@ -42,7 +44,12 @@ extension AppNavigation on BuildContext {
 
   Future<void> openPrivacyPolicy() => _push(const PrivacyPolicyScreen());
 
+  Future<void> openSettings() => _push(const SettingsScreen());
+
   Future<void> openLanguages() => _push(const LanguageScreen());
+
+  Future<void> openTasteOnboarding({bool replaceWithHome = false}) =>
+      _push(TasteOnboardingScreen(replaceWithHome: replaceWithHome));
 
   Future<void> openCatalogPlaylist(PlaylistSummary playlist) =>
       _push(CollectionScreen(source: CatalogPlaylistSource(playlist)));

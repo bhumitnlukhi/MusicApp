@@ -699,6 +699,11 @@ class _MoodBackdropState extends State<MoodBackdrop>
     duration: const Duration(seconds: 24),
   );
 
+  @override
+  void initState() {
+    super.initState();
+  }
+
   void _sync() {
     // Energetic songs drift faster (one loop in ~12s) than calm ones (~30s).
     final period = Duration(

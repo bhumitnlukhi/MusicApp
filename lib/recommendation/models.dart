@@ -20,6 +20,9 @@ enum RecEventType {
   recommendationIgnored,
   autoplayChanged,
   notInterested,
+  lessLikeThis,
+  hideArtist,
+  tasteSeed,
 }
 
 class RecEvent {
@@ -155,6 +158,110 @@ class RankWeights {
 
   /// Fit with the listener's languages.
   final double language;
+
+  RankWeights copyWith({
+    double? longTerm,
+    double? session,
+    double? content,
+    double? collaborative,
+    double? search,
+    double? discovery,
+    double? freshness,
+    double? context,
+    double? sequential,
+    double? relevance,
+    double? language,
+  }) => RankWeights(
+    longTerm: longTerm ?? this.longTerm,
+    session: session ?? this.session,
+    content: content ?? this.content,
+    collaborative: collaborative ?? this.collaborative,
+    search: search ?? this.search,
+    discovery: discovery ?? this.discovery,
+    freshness: freshness ?? this.freshness,
+    context: context ?? this.context,
+    sequential: sequential ?? this.sequential,
+    relevance: relevance ?? this.relevance,
+    language: language ?? this.language,
+  );
+
+  /// Context-aware weight scaling for continuous play, weekends, and cold start.
+  static RankWeights forContext({
+    required TasteSnapshot taste,
+    required DateTime now,
+    bool continuousPlay = false,
+    bool radio = false,
+  }) {
+    var w = radio
+        ? const RankWeights(
+            relevance: 0.45,
+            language: 0.12,
+            longTerm: 0.18,
+            session: 0.16,
+            discovery: 0.04,
+          )
+        : const RankWeights();
+    if (continuousPlay) {
+      w = w.copyWith(session: w.session + 0.08, longTerm: w.longTerm - 0.04);
+    }
+    if (now.weekday == DateTime.saturday || now.weekday == DateTime.sunday) {
+      w = w.copyWith(freshness: w.freshness + 0.05, discovery: w.discovery + 0.03);
+    }
+    if (taste.coldStart) {
+      w = w.copyWith(language: w.language + 0.12, relevance: w.relevance + 0.05);
+    }
+    return w;
+  }
+}
+
+/// Onboarding taste seeds persisted in SQLite.
+class TasteProfile {
+  const TasteProfile({
+    required this.languages,
+    required this.artistIds,
+    required this.artistNames,
+    required this.genres,
+    this.completedAt,
+  });
+
+  final List<String> languages;
+  final List<String> artistIds;
+  final List<String> artistNames;
+  final List<String> genres;
+  final DateTime? completedAt;
+
+  bool get isComplete => completedAt != null;
+
+  Map<String, dynamic> toJson() => {
+    'languages': languages,
+    'artistIds': artistIds,
+    'artistNames': artistNames,
+    'genres': genres,
+    'completedAt': completedAt?.millisecondsSinceEpoch,
+  };
+
+  factory TasteProfile.fromJson(Map<String, dynamic> json) => TasteProfile(
+    languages: [
+      for (final e in (json['languages'] as List? ?? const [])) '$e',
+    ],
+    artistIds: [
+      for (final e in (json['artistIds'] as List? ?? const [])) '$e',
+    ],
+    artistNames: [
+      for (final e in (json['artistNames'] as List? ?? const [])) '$e',
+    ],
+    genres: [for (final e in (json['genres'] as List? ?? const [])) '$e'],
+    completedAt: json['completedAt'] == null
+        ? null
+        : DateTime.fromMillisecondsSinceEpoch(json['completedAt'] as int),
+  );
+
+  static const empty = TasteProfile(
+    languages: [],
+    artistIds: [],
+    artistNames: [],
+    genres: [],
+  );
 }
 
 class TasteSnapshot {

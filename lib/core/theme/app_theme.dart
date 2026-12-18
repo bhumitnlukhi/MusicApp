@@ -4,6 +4,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 
 import '../../state/accent_controller.dart';
+import '../../state/theme_mode_controller.dart';
 import '../../ui/widgets/motion.dart';
 
 /// Brand colors from the design: near-black "ink", warm off-white "paper",
@@ -298,12 +299,30 @@ class ThemedScreen extends StatelessWidget {
     final colors = context.select<AccentController, SongColors>(
       (a) => a.colors,
     );
+    final themeController = context.watch<ThemeModeController?>();
+    final mode = themeController?.mode ?? AppThemeMode.dynamicTab;
+
+    final bool effectiveDark;
+    switch (mode) {
+      case AppThemeMode.dark:
+        effectiveDark = true;
+      case AppThemeMode.light:
+        effectiveDark = false;
+      case AppThemeMode.system:
+        effectiveDark =
+            MediaQuery.platformBrightnessOf(context) == Brightness.dark;
+      case AppThemeMode.dynamicTab:
+        effectiveDark = dark;
+    }
+
     return AnimatedTheme(
-      data: AppTheme.of(dark: dark, colors: colors),
+      data: AppTheme.of(dark: effectiveDark, colors: colors),
       duration: const Duration(milliseconds: 900),
       curve: Curves.easeInOutCubic,
       child: AnnotatedRegion<SystemUiOverlayStyle>(
-        value: (dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark)
+        value: (effectiveDark
+                ? SystemUiOverlayStyle.light
+                : SystemUiOverlayStyle.dark)
             .copyWith(
               systemNavigationBarContrastEnforced: false,
             ),

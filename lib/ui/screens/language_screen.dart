@@ -117,24 +117,27 @@ class LanguageScreen extends StatelessWidget {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              SwitchListTile(
-                                contentPadding: EdgeInsets.zero,
-                                title: Text(
-                                  'Use my region',
-                                  style: AppText.ui(14, color: p.fg),
+                              Material(
+                                type: MaterialType.transparency,
+                                child: SwitchListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  title: Text(
+                                    'Use my region',
+                                    style: AppText.ui(14, color: p.fg),
+                                  ),
+                                  subtitle: Text(
+                                    settings.useRegion
+                                        ? (settings.region == null
+                                              ? 'No region found for your location.'
+                                              : 'Detected: ${settings.region!.name}')
+                                        : 'Add your state\'s language, like '
+                                              'Gujarati in Gujarat.',
+                                    style: AppText.ui(12, color: p.muted),
+                                  ),
+                                  value: settings.useRegion,
+                                  onChanged: (on) =>
+                                      _toggleRegion(context, settings, on),
                                 ),
-                                subtitle: Text(
-                                  settings.useRegion
-                                      ? (settings.region == null
-                                            ? 'No region found for your location.'
-                                            : 'Detected: ${settings.region!.name}')
-                                      : 'Add your state\'s language, like '
-                                            'Gujarati in Gujarat.',
-                                  style: AppText.ui(12, color: p.muted),
-                                ),
-                                value: settings.useRegion,
-                                onChanged: (on) =>
-                                    _toggleRegion(context, settings, on),
                               ),
                               const SizedBox(height: 4),
                               Text(

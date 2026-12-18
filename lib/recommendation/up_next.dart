@@ -1,0 +1,168 @@
+import '../data/models.dart';
+import 'similarity.dart';
+
+/// Orders a "play this next" list the way YouTube Music / Spotify radio does.
+///
+/// The seed stays out. Other releases of that same song stay out, whoever
+/// sings them. What remains is woven so the seed's singer and related songs
+/// lead, other artists fill gaps, and no single artist floods the queue.
+class UpNext {
+  UpNext._();
+
+  static List<Track> pick({
+    required Track seed,
+    required List<Track> pool,
+    int limit = 10,
+    /// Already-heard songs (listening history). They stay out of Next.
+    List<Track> avoid = const [],
+  }) {
+    if (limit <= 0 || pool.isEmpty) return const [];
+    final seedArtist = ContentSimilarity.primaryArtist(seed);
+    final artistBucket = <Track>[];
+    final relatedBucket = <Track>[];
+    final otherBucket = <Track>[];
+    final seenIds = <String>{
+      if (seed.id.isNotEmpty) seed.id,
+      for (final t in avoid)
+        if (t.id.isNotEmpty) t.id,
+    };
+    final seenWorks = <String>{
+      _compact(workTokens(seed)),
+      for (final t in avoid) _compact(workTokens(t)),
+    };
+
+    for (final track in pool) {
+      if (track.id.isEmpty || track.streamUrl.isEmpty) continue;
+      if (!seenIds.add(track.id)) continue;
+      if (sameWork(seed, track) || nearDuplicateTitle(seed, track)) continue;
+      // A bhajan does not belong after a romantic song, or the other way around.
+      if (songKindsConflict(seed, track)) continue;
+      if (avoid.any(
+        (past) => sameWork(past, track) || nearDuplicateTitle(past, track),
+      )) {
+        continue;
+      }
+      final compact = _compact(workTokens(track));
+      if (compact.isNotEmpty && !seenWorks.add(compact)) continue;
+      if (otherBucket.any((q) => sameWork(q, track)) ||
+          relatedBucket.any((q) => sameWork(q, track)) ||
+          artistBucket.any((q) => sameWork(q, track))) {
+        continue;
+      }
+      final artist = ContentSimilarity.primaryArtist(track);
+      if (artist.isNotEmpty && artist == seedArtist) {
+        artistBucket.add(track);
+      } else if (_relatedPattern(seed, track)) {
+        relatedBucket.add(track);
+      } else {
+        otherBucket.add(track);
+      }
+    }
+
+    final order = {for (var i = 0; i < pool.length; i++) pool[i].id: i};
+    int byPool(Track a, Track b) =>
+        (order[a.id] ?? 0).compareTo(order[b.id] ?? 0);
+    artistBucket.sort(byPool);
+    relatedBucket.sort((a, b) {
+      final byOverlap = _titleOverlap(
+        seed,
+        b,
+      ).compareTo(_titleOverlap(seed, a));
+      if (byOverlap != 0) return byOverlap;
+      return byPool(a, b);
+    });
+    otherBucket.sort(byPool);
+
+    // Seed artist can lead a bit; every other artist stays rare so the
+    // queue feels like radio discovery, not one discography dump.
+    final onlyArtist = relatedBucket.isEmpty && otherBucket.isEmpty;
+    final seedArtistCap = onlyArtist ? limit : 3;
+    const otherArtistCap = 2;
+    final counts = <String, int>{};
+    final out = <Track>[];
+    var a = 0, r = 0, o = 0;
+
+    bool underCap(Track track) {
+      final artist = ContentSimilarity.primaryArtist(track);
+      if (artist.isEmpty) return true;
+      final used = counts[artist] ?? 0;
+      final cap = artist == seedArtist ? seedArtistCap : otherArtistCap;
+      return used < cap;
+    }
+
+    bool pull(List<Track> bucket, void Function(int) setIndex, int index) {
+      while (index < bucket.length) {
+        final track = bucket[index++];
+        setIndex(index);
+        if (!underCap(track)) continue;
+        out.add(track);
+        final artist = ContentSimilarity.primaryArtist(track);
+        if (artist.isNotEmpty) {
+          counts[artist] = (counts[artist] ?? 0) + 1;
+        }
+        return true;
+      }
+      setIndex(index);
+      return false;
+    }
+
+    // Weave: seed-artist → related → other → repeat (YouTube-style diversity).
+    while (out.length < limit) {
+      final before = out.length;
+      pull(artistBucket, (i) => a = i, a);
+      if (out.length >= limit) break;
+      pull(relatedBucket, (i) => r = i, r);
+      if (out.length >= limit) break;
+      pull(otherBucket, (i) => o = i, o);
+      if (out.length == before) break;
+    }
+    return out;
+  }
+
+  /// Sibling pattern: shares a subject token (Hanuman) but is not the same work.
+  static bool _relatedPattern(Track seed, Track track) {
+    final a = workTokens(seed).toSet();
+    final b = workTokens(track).toSet();
+    if (a.isEmpty || b.isEmpty) return false;
+    final shared = a.intersection(b);
+    if (shared.isEmpty) return false;
+    // Sharing only a form word ("bhajan") is not related.
+    if (shared.every(_isForm)) return false;
+    return true;
+  }
+
+  static double _titleOverlap(Track seed, Track track) {
+    final a = workTokens(seed).toSet();
+    final b = workTokens(track).toSet();
+    if (a.isEmpty || b.isEmpty) return 0;
+    final inter = a.intersection(b).length;
+    final union = a.union(b).length;
+    return union == 0 ? 0 : inter / union;
+  }
+
+  static String _compact(List<String> tokens) => tokens.join();
+
+  static bool _isForm(String token) => const {
+    'chalisa',
+    'aarti',
+    'aarati',
+    'arti',
+    'bhajan',
+    'bhajans',
+    'mantra',
+    'mantras',
+    'stotram',
+    'stotra',
+    'stuti',
+    'ashtak',
+    'ashtakam',
+    'kavach',
+    'paath',
+    'path',
+    'jaap',
+    'jap',
+    'naam',
+    'kirtan',
+    'vandana',
+  }.contains(token);
+}

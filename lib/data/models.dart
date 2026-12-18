@@ -334,18 +334,101 @@ class UserPlaylist {
   );
 }
 
+/// A single word (or syllable group) inside an enhanced-LRC line.
+class LyricWord {
+  const LyricWord({required this.time, required this.text});
+
+  final Duration time;
+  final String text;
+}
+
 class LyricLine {
-  const LyricLine(this.time, this.text);
+  const LyricLine(
+    this.time,
+    this.text, {
+    this.words = const [],
+    this.translation,
+  });
 
   /// Null for unsynced (plain) lyrics.
   final Duration? time;
   final String text;
+
+  /// Word-level timestamps when the source uses enhanced LRC (`<mm:ss.xx>word`).
+  final List<LyricWord> words;
+
+  /// Optional romanization / translation shown under [text].
+  final String? translation;
+
+  bool get hasWords => words.isNotEmpty;
 }
 
+/// Parsed lyric document ready for the UI.
 class Lyrics {
-  const Lyrics(this.lines);
+  const Lyrics(
+    this.lines, {
+    this.source = LyricsSource.unknown,
+    this.hasTranslation = false,
+    this.instrumental = false,
+  });
 
   final List<LyricLine> lines;
+  final LyricsSource source;
+  final bool hasTranslation;
+  final bool instrumental;
 
-  bool get isSynced => lines.isNotEmpty && lines.first.time != null;
+  bool get isSynced =>
+      lines.isNotEmpty && lines.any((l) => l.time != null);
+
+  bool get hasWordSync => lines.any((l) => l.hasWords);
+
+  Lyrics withOffset(Duration offset) {
+    if (offset == Duration.zero) return this;
+    return Lyrics(
+      [
+        for (final line in lines)
+          LyricLine(
+            line.time == null ? null : line.time! + offset,
+            line.text,
+            words: [
+              for (final w in line.words)
+                LyricWord(time: w.time + offset, text: w.text),
+            ],
+            translation: line.translation,
+          ),
+      ],
+      source: source,
+      hasTranslation: hasTranslation,
+      instrumental: instrumental,
+    );
+  }
+}
+
+enum LyricsSource { cache, lrclib, lyricsOvh, embedded, unknown }
+
+/// One hit from full-text / snippet lyric search.
+class LyricSearchHit {
+  const LyricSearchHit({
+    required this.id,
+    required this.title,
+    required this.artist,
+    required this.album,
+    required this.duration,
+    required this.snippet,
+    required this.matchLine,
+    this.hasSynced = false,
+    this.plainLyrics,
+    this.syncedLyrics,
+  });
+
+  final String id;
+  final String title;
+  final String artist;
+  final String album;
+  final Duration duration;
+  final String snippet;
+  final String matchLine;
+  final bool hasSynced;
+  final String? plainLyrics;
+  final String? syncedLyrics;
 }
