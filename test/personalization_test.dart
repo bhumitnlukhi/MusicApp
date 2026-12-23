@@ -155,6 +155,10 @@ class _Player extends ChangeNotifier implements PlayerController {
   @override
   Future<void> addToQueue(Track track) async => added.add(track);
   @override
+  Future<void> replaceRadioTail(List<Track> tracks) async => added.addAll(tracks);
+  @override
+  Future<void> appendRadioTail(List<Track> tracks) async => added.addAll(tracks);
+  @override
   Future<void> playTracks(List<Track> tracks, {int index = 0}) async {}
 
   @override
@@ -700,7 +704,7 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 100));
 
       expect(player.added, isNotEmpty);
-      expect(player.added.length, lessThanOrEqualTo(8));
+      expect(player.added.length, lessThanOrEqualTo(12));
       expect(
         player.added.every(
           (t) => t.id.startsWith('st') || t.id.startsWith('sim'),

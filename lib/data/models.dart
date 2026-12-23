@@ -19,6 +19,7 @@ class Track {
     this.language,
     this.year,
     this.music,
+    this.otherVersions = const [],
   });
 
   final String id;
@@ -48,6 +49,43 @@ class Track {
 
   /// Composer / music credit from the catalog, when present.
   final String? music;
+
+  /// Alternative recordings/editions of the same work (e.g. covers, remixes, lofi).
+  final List<Track> otherVersions;
+
+  Track copyWith({
+    String? id,
+    String? title,
+    String? artist,
+    String? album,
+    String? albumId,
+    String? imageUrl,
+    String? streamUrl,
+    Duration? duration,
+    String? artistId,
+    int? playCount,
+    DateTime? fetchedAt,
+    String? language,
+    String? year,
+    String? music,
+    List<Track>? otherVersions,
+  }) => Track(
+    id: id ?? this.id,
+    title: title ?? this.title,
+    artist: artist ?? this.artist,
+    album: album ?? this.album,
+    albumId: albumId ?? this.albumId,
+    imageUrl: imageUrl ?? this.imageUrl,
+    streamUrl: streamUrl ?? this.streamUrl,
+    duration: duration ?? this.duration,
+    artistId: artistId ?? this.artistId,
+    playCount: playCount ?? this.playCount,
+    fetchedAt: fetchedAt ?? this.fetchedAt,
+    language: language ?? this.language,
+    year: year ?? this.year,
+    music: music ?? this.music,
+    otherVersions: otherVersions ?? this.otherVersions,
+  );
 
   static const _freshFor = Duration(minutes: 30);
 
@@ -138,6 +176,24 @@ class ArtistDetails {
   final int? followers;
   final String? bio;
   final String? language;
+}
+
+class SearchSuggestions {
+  const SearchSuggestions({
+    this.songs = const [],
+    this.artists = const [],
+    this.albums = const [],
+    this.topQueries = const [],
+  });
+
+  final List<Track> songs;
+  final List<ArtistSummary> artists;
+  final List<AlbumSummary> albums;
+  final List<String> topQueries;
+
+  bool get isEmpty =>
+      songs.isEmpty && artists.isEmpty && albums.isEmpty && topQueries.isEmpty;
+  bool get isNotEmpty => !isEmpty;
 }
 
 class AlbumSummary {

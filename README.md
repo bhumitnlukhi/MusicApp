@@ -9,22 +9,25 @@ A music streaming app built with Flutter, with a bold editorial design: ink-blac
 ## Features
 
 - **Discover**: hero mix, recently played, personalized **Daily Mix / Language Focus / Deep Cuts**, popular artists, and filter chips (For You, Mood, New Releases, Charts)
-- **Search**: live search across songs, artists and albums, plus **Lyrics** filter (search by lyric snippet), Trending Now and Browse by Genre
+- **Search**: query intent, **canonical ranking** (popular original recordings ahead of covers / lofi / remixes), **lyric resolver** (lyric line → catalog recording), **Top Result** card, other-versions expander, recent searches, Trending Now seed radio, and Browse by Genre
 - **Library**: create, rename and delete playlists; Liked Songs; followed artists; saved albums
 - **Artist page**: photo header, follower count, Follow button, popular songs, albums, About tab
 - **Album / playlist pages**: play, shuffle, save album, remove from playlist
-- **Now Playing**: large artwork, waveform scrubber, shuffle, repeat (all / one), like
+- **Now Playing**: large artwork, waveform scrubber, spectrum view, shuffle, repeat (all / one), like, equalizer, sleep timer, playback speed
 - **Synced lyrics**: karaoke word highlight, tap-to-seek, manual timing offset, optional translation line, SQLite offline cache (LRCLIB + lyrics.ovh fallback)
-- **Queue**: drag to reorder, swipe to remove, clear, shuffle, repeat
+- **Queue & Living Session**: multi-lane queue (**Now Playing**, **Your Queue**, **Radio from {seed}**), autoplay switch, early-skip “Less like this” snack, swipe to remove, clear, shuffle, repeat. Search / lyric taps play the seed, then fill a similar-song radio tail
 - **Mini player** on every screen
 - **Background playback** with lock-screen / notification controls (Android and iOS; `stopWithTask=false` on Android)
 - **Per-song color theme**: accent and background from album art
 - **Taste onboarding**: languages → artists → genres quiz (first run + Settings retake); soft Home banner for existing users
 - Library data **on device** (SharedPreferences); listening taste / events / blocks in **SQLite** (`melofy_taste.db`)
 - **For You** on-device ranking with “Why this song?”, “Less like this”, and “Don’t play this artist”. Autoplay appends similar songs when the queue is nearly finished
+- **Audio**: 5-band equalizer with presets, sleep timer with 30-second fade, playback speed 0.5x–2.0x
+- **Backup**: JSON export / restore of likes, playlists, history, EQ, and search history
+- **Wide layout**: side navigation rail on screens ≥ 600 dp; landscape Now Playing split view
 - **Settings**: theme mode, streaming bitrate (with `_320`→`_160`→`_96` fallback), autoplay, personalization, music languages, taste dashboard, cache clear, About & Legal
 
-**Version:** **v1.3.0+3** (3rd upload: 1.1.0 → 1.2.0 → **1.3.0**). Phases **1–3 complete**. See [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md), [`RELEASE_NOTES.md`](RELEASE_NOTES.md), and [`COMPETITIVE_ANALYSIS.md`](COMPETITIVE_ANALYSIS.md).
+**Version:** **v1.4.0+4** (4th upload). See [`RELEASE_NOTES.md`](RELEASE_NOTES.md), [`SEARCH_QUEUE_PLAN.md`](SEARCH_QUEUE_PLAN.md), and [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md).
 
 ## Screens
 
@@ -108,15 +111,20 @@ lib/
 │   ├── models.dart
 │   ├── music_repository.dart        # Interface the UI talks to
 │   ├── cloud_media_repository.dart  # unofficial catalog HTTP (+ LRU cache)
+│   ├── fallback_media_repository.dart # primary catalog + local fallback stub
+│   ├── search_history_store.dart    # recent search queries
 │   ├── lyrics_repository.dart       # Multi-provider lyrics + prefetch
 │   ├── lyrics/                      # LrcParser, LyricsCache (SQLite)
 │   ├── db/app_database.dart         # TasteStore (events, blocks, co-occurrence)
 │   └── catalog.dart                 # Editorial mixes / genres (edit freely)
-├── recommendation/                  # Engine, ranker, taste, collaborative, …
+├── search/                          # QueryIntent, CanonicalRanker, LyricResolver
+├── recommendation/                  # Engine, ranker, radio pool, queue session
 ├── state/                           # ChangeNotifiers (provider)
 │   ├── player_controller.dart
 │   ├── library_controller.dart      # Likes / playlists → shared_preferences
 │   ├── lyrics_controller.dart
+│   ├── equalizer_controller.dart
+│   ├── sleep_timer_controller.dart
 │   ├── theme_mode_controller.dart
 │   ├── stream_quality_controller.dart
 │   ├── accent_controller.dart
@@ -133,6 +141,16 @@ test/
 ├── taste_store_test.dart
 ├── lyrics_parser_test.dart
 ├── stream_quality_test.dart
+├── search_ranker_test.dart
+├── search_assembler_test.dart
+├── search_history_test.dart
+├── lyric_resolver_test.dart
+├── queue_session_test.dart
+├── radio_pool_test.dart
+├── equalizer_test.dart
+├── sleep_timer_test.dart
+├── backup_service_test.dart
+├── fallback_media_repository_test.dart
 ├── layout_overflow_test.dart
 └── playlist_dialog_test.dart
 ```
@@ -140,7 +158,7 @@ test/
 ### How it fits together
 - **The UI never calls an API directly.** Screens ask `MusicRepository` for plain app models (`Track`, `AlbumSummary`, …), so the music source can be swapped without touching the UI.
 - **State** uses `ChangeNotifier`s with `provider`:
-  - `PlayerController` owns a single `AudioPlayer` (queue, shuffle, repeat, bitrate fallback).
+  - `PlayerController` owns a single `AudioPlayer` (queue lanes, shuffle, repeat, bitrate fallback, radio tail).
   - `LibraryController` stores likes / playlists as JSON in `shared_preferences`.
   - `RecommendationController` + `TasteStore` persist listening events and blocks in SQLite.
   - `AccentController` watches the current song and produces its colors.
@@ -162,10 +180,12 @@ The catalog has its own recommendation endpoints, and those are tried first. Tex
 
 | Need | Endpoint | What is sent |
 | --- | --- | --- |
-| Autoplay / queue / "Because you played" | `webradio.createEntityStation` + `webradio.getSong` (queue of the current song plus up to two earlier songs in the same language), `reco.getreco`, `webradio.createArtistStation` | Song ids, artist name |
+| Autoplay / queue / "Because you played" | `webradio.createEntityStation` + `webradio.getSong` (seeded with the current song), `reco.getreco`, `webradio.createArtistStation` | Song ids, artist name |
 | Home feed, charts, new releases, artists | `webapi.getLaunchData` | `L` cookie with the listener's languages, e.g. `gujarati,hindi` |
 | Chart and editor playlists | `playlist.getDetails` | Playlist id |
-| "Because you searched" | `search.getResults` + `reco.getreco` on the top hit | The listener's own search text |
+| Search songs | `search.getResults` with `p=1`, then on-device `CanonicalRanker` | Query text |
+| Search suggestions (API) | `autocomplete.get` | Query text; Search UI still loads full results after debounce |
+| Lyric play | LRCLIB `/search` + catalog search via `LyricResolver` | Lyric line, then title + artist |
 
 The radio endpoints only answer when called with `ctx=android`. Search ignores the language cookie, so language-specific mixes put the language in the query ("gujarati romantic songs"), which the catalog treats as a filter.
 
@@ -243,11 +263,13 @@ Lyrics come from [LRCLIB](https://lrclib.net) (synced preferred), with a plain-t
 
 ## Known limitations
 
-- **Unofficial API:** the third-party catalog can change or block its endpoints at any time, which would break search and playback. A legal fallback source is planned in Phase 5.
+- **Unofficial API:** the third-party catalog can change or block its endpoints at any time, which would break search and playback. `FallbackMediaRepository` only returns placeholder tracks with non-playable example URLs; it is not a Jamendo / Audius legal catalog.
+- **Search UX gaps:** typed autocomplete is implemented on the repository, but the Search field still waits for the 400 ms debounce and then loads full results. Lyric matches stay on the Lyrics pill; the All tab does not yet mix in lyric hits. Mood queries are classified, but the query text is not rewritten with the listener's languages.
+- **Queue UX gaps:** search radio is split into Your Queue / Radio lanes. Drag-to-reorder from v1.3.0 is not on the current Queue screen. RadioPool exists and is tested, but live radio fill still goes through `RecommendationEngine.recommend`.
 - **Editorial mixes** in `catalog.dart` are still search-query templates and can be off-topic; personalized Daily Mix / Language Focus / Deep Cuts use the recommender instead.
-- **Lyrics** aren't available for every song, especially regional tracks.
-- **No accounts / sync:** library and taste stay on device. Uninstalling deletes them. Export/import is planned in Phase 6.
-- **Audio polish** (EQ, sleep timer, crossfade, real visualizer) is Phase 4 — planned for **v1.4.0**, not in v1.3.0.
+- **Lyrics** aren't available for every song, especially regional tracks. Some lyric lines still resolve to a remix or a near-title match when LRCLIB has no hit.
+- **No accounts / sync:** library and taste stay on device. Uninstalling deletes them. JSON backup / restore is in Settings.
+- **Audio:** equalizer is Android `just_audio` DSP. Crossfade duration can be set in code but is not applied as a real crossfade graph. The Now Playing spectrum is an animated visualization, not live FFT of the stream. Volume normalization is not implemented.
 - **Platform support:** Android has MethodChannels for local audio + a home-screen widget, background media service (`stopWithTask=false`), and MediaStore scanning. iOS runs the Flutter UI and background audio; local-audio and widget channels are Android-only.
 
 ## License

@@ -7,6 +7,10 @@ abstract class MusicRepository {
   Future<List<ArtistSummary>> searchArtists(String query, {int limit = 10});
   Future<List<AlbumSummary>> searchAlbums(String query, {int limit = 10});
 
+  /// Search suggestions (songs, artists, albums, top queries) while typing.
+  Future<SearchSuggestions> searchSuggest(String query) async =>
+      const SearchSuggestions();
+
   /// Best match for an artist name, or null if nothing was found.
   Future<ArtistSummary?> findArtist(String name);
 

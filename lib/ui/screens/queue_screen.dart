@@ -3,32 +3,61 @@ import 'package:just_audio/just_audio.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/theme/app_theme.dart';
+import '../../data/models.dart';
+import '../../recommendation/controller.dart';
 import '../../state/player_controller.dart';
 import '../widgets/common.dart';
 import '../widgets/motion.dart';
 import '../widgets/track_tile.dart';
 
-/// Play queue (dark): now playing + drag-to-reorder / swipe-to-remove list.
+/// Play queue (dark): now playing + multi-lane queue (Your Queue & Radio Tail).
 class QueueScreen extends StatelessWidget {
   const QueueScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
     final player = context.watch<PlayerController>();
+    final recController = context.watch<RecommendationController?>();
     final current = player.current;
-    final currentIndex = player.currentIndex ?? 0;
     final upNext = player.upNext;
+    final session = player.session;
+
+    final userIds = {
+      for (final track in session?.userQueue ?? const <Track>[]) track.id,
+    };
+    final radioIds = {
+      for (final track in session?.radioTail ?? const <Track>[]) track.id,
+    };
+    final userQueue = [
+      for (final track in upNext)
+        if (userIds.contains(track.id)) track,
+    ];
+    final radioTail = [
+      for (final track in upNext)
+        if (radioIds.contains(track.id)) track,
+    ];
+    final listQueue = [
+      for (final track in upNext)
+        if (!userIds.contains(track.id) && !radioIds.contains(track.id)) track,
+    ];
 
     return ThemedScreen(
       dark: true,
       child: Builder(
         builder: (context) {
           final p = context.palette;
-          Widget label(String text) => Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 6),
-            child: Text(
-              text,
-              style: AppText.ui(12, weight: FontWeight.w600, color: p.fg),
+          Widget label(String text, {Widget? trailing}) => Padding(
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    text,
+                    style: AppText.ui(12, weight: FontWeight.w600, color: p.fg),
+                  ),
+                ),
+                ?trailing,
+              ],
             ),
           );
 
@@ -91,7 +120,6 @@ class QueueScreen extends StatelessWidget {
                           padding: const EdgeInsets.symmetric(horizontal: 20),
                           child: Divider(color: p.border),
                         ),
-                        label('Next in Queue'),
                         Expanded(
                           child: upNext.isEmpty
                               ? MessageView(
@@ -100,97 +128,85 @@ class QueueScreen extends StatelessWidget {
                                   subtitle:
                                       'Use "Add to queue" from any song\'s menu.',
                                 )
-                              : ReorderableListView.builder(
-                                  buildDefaultDragHandles: false,
+                              : ListView(
                                   padding: const EdgeInsets.only(bottom: 16),
-                                  itemCount: upNext.length,
-                            onReorder: (from, to) => player.move(
-                                    currentIndex + 1 + from,
-                                    currentIndex + 1 + to,
-                                  ),
-                                  // Picked-up rows lift toward you in 3D.
-                                  proxyDecorator: (child, _, animation) =>
-                                      AnimatedBuilder(
-                                        animation: animation,
-                                        child: child,
-                                        builder: (context, child) {
-                                          final t = Curves.easeOutCubic
-                                              .transform(animation.value);
-                                          return Transform(
-                                            alignment: Alignment.center,
-                                            transform: Motion.perspective()
-                                              ..scaleByDouble(
-                                                1 + 0.04 * t,
-                                                1 + 0.04 * t,
-                                                1,
-                                                1,
-                                              )
-                                              ..rotateX(-0.12 * t),
-                                            child: Material(
-                                              color: Color.lerp(
-                                                p.surface,
-                                                p.accentDeep,
-                                                0.6,
+                                  children: [
+                                    if (userQueue.isNotEmpty) ...[
+                                      label('Your Queue'),
+                                      for (final track in userQueue)
+                                        Dismissible(
+                                          key: ObjectKey(track),
+                                          direction: DismissDirection.endToStart,
+                                          onDismissed: (_) =>
+                                              player.removeAt(
+                                                _queueIndexOf(player, track),
                                               ),
-                                              elevation: 12 * t,
-                                              shadowColor: p.accent.withValues(
-                                                alpha: 0.4,
-                                              ),
-                                              borderRadius:
-                                                  BorderRadius.circular(12),
-                                              child: child,
-                                            ),
-                                          );
-                                        },
-                                      ),
-                                  itemBuilder: (context, i) {
-                                    final track = upNext[i];
-                                    final queueIndex = currentIndex + 1 + i;
-                                    return Dismissible(
-                                      key: ObjectKey(track),
-                                      direction: DismissDirection.endToStart,
-                                      background: Container(
-                                        margin: const EdgeInsets.symmetric(
-                                          horizontal: 8,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          borderRadius: BorderRadius.circular(
-                                            12,
-                                          ),
-                                          gradient: const LinearGradient(
-                                            colors: [
-                                              Color(0x003A1414),
-                                              Color(0xFF3A1414),
-                                            ],
-                                          ),
-                                        ),
-                                        alignment: Alignment.centerRight,
-                                        padding: const EdgeInsets.only(
-                                          right: 24,
-                                        ),
-                                        child: const Icon(
-                                          Icons.delete_outline_rounded,
-                                          color: Color(0xFFE5484D),
-                                        ),
-                                      ),
-                                      onDismissed: (_) =>
-                                          player.removeAt(queueIndex),
-                                      child: TrackTile(
-                                        track: track,
-                                        onTap: () => player.jumpTo(queueIndex),
-                                        trailing: ReorderableDragStartListener(
-                                          index: i,
-                                          child: Padding(
-                                            padding: const EdgeInsets.all(8),
-                                            child: Icon(
-                                              Icons.drag_handle_rounded,
-                                              color: p.muted,
+                                          child: TrackTile(
+                                            track: track,
+                                            onTap: () => player.jumpTo(
+                                              _queueIndexOf(player, track),
                                             ),
                                           ),
                                         ),
+                                      Padding(
+                                        padding:
+                                            const EdgeInsets.symmetric(horizontal: 20),
+                                        child: Divider(color: p.border),
                                       ),
-                                    );
-                                  },
+                                    ],
+                                    if (radioTail.isNotEmpty) ...[
+                                      label(
+                                        'Radio from ${session?.anchor.title ?? current.title}',
+                                        trailing: Row(
+                                          children: [
+                                            Text(
+                                              'Autoplay',
+                                              style: AppText.ui(11,
+                                                  color: p.muted),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            Switch(
+                                              value: recController?.autoplay ?? true,
+                                              activeThumbColor: p.accent,
+                                              onChanged: (val) =>
+                                                  recController?.setAutoplay(val),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      for (final track in radioTail)
+                                        Dismissible(
+                                          key: ObjectKey(track),
+                                          direction: DismissDirection.endToStart,
+                                          onDismissed: (_) => player.removeAt(
+                                            _queueIndexOf(player, track),
+                                          ),
+                                          child: TrackTile(
+                                            track: track,
+                                            onTap: () => player.jumpTo(
+                                              _queueIndexOf(player, track),
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                    if (listQueue.isNotEmpty) ...[
+                                      label('Next in Queue'),
+                                      for (final track in listQueue)
+                                        Dismissible(
+                                          key: ObjectKey(track),
+                                          direction: DismissDirection.endToStart,
+                                          onDismissed: (_) => player.removeAt(
+                                            _queueIndexOf(player, track),
+                                          ),
+                                          child: TrackTile(
+                                            track: track,
+                                            onTap: () => player.jumpTo(
+                                              _queueIndexOf(player, track),
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ],
                                 ),
                         ),
                         Container(
@@ -235,6 +251,10 @@ class QueueScreen extends StatelessWidget {
       ),
     );
   }
+}
+
+int _queueIndexOf(PlayerController player, Track track) {
+  return player.queue.indexWhere((queued) => queued.id == track.id);
 }
 
 class _BarAction extends StatelessWidget {

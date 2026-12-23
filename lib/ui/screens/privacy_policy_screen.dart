@@ -71,7 +71,7 @@ class PrivacyPolicyScreen extends StatelessWidget {
                             border: Border.all(color: p.border),
                           ),
                           child: Text(
-                            'Effective: December 2026 • Version 1.3.0',
+                            'Effective: December 2026 • Version 1.4.0',
                             style: AppText.mono(11, color: p.muted),
                           ),
                         ),

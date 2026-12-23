@@ -6,6 +6,7 @@ import '../../data/models.dart';
 import '../../state/accent_controller.dart';
 import '../../state/library_controller.dart';
 import '../../state/player_controller.dart';
+import '../../state/sleep_timer_controller.dart';
 import '../navigation.dart';
 import 'common.dart';
 import 'motion.dart';
@@ -200,11 +201,21 @@ class _MiniPlayerBarState extends State<_MiniPlayerBar>
                                   ],
                                 ),
                                 const SizedBox(height: 2),
-                                Text(
-                                  track.artist,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: AppText.ui(11, color: p.muted),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        track.artist,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: AppText.ui(11, color: p.muted),
+                                      ),
+                                    ),
+                                    if (context.watch<SleepTimerController?>()?.isActive ?? false) ...[
+                                      const SizedBox(width: 4),
+                                      Icon(Icons.bedtime_rounded, size: 12, color: p.accentText),
+                                    ],
+                                  ],
                                 ),
                               ],
                             ),

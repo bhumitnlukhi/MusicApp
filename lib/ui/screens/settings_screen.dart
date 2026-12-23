@@ -1,16 +1,23 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/backup_service.dart';
 import '../../data/lyrics_repository.dart';
 import '../../data/music_repository.dart';
 import '../../personalization/personalization_controller.dart';
 import '../../recommendation/controller.dart';
+import '../../state/equalizer_controller.dart';
+import '../../state/player_controller.dart';
+import '../../state/sleep_timer_controller.dart';
 import '../../state/stream_quality_controller.dart';
 import '../../state/theme_mode_controller.dart';
 import '../navigation.dart';
 import '../widgets/common.dart';
+import '../widgets/equalizer_sheet.dart';
 import '../widgets/motion.dart';
+import '../widgets/sleep_timer_dialog.dart';
 
 /// App Settings: theme, streaming quality, personalization, cache, legal.
 class SettingsScreen extends StatelessWidget {
@@ -23,6 +30,9 @@ class SettingsScreen extends StatelessWidget {
     final qualityController = context.watch<StreamQualityController>();
     final recoController = context.watch<RecommendationController>();
     final personalization = context.watch<PersonalizationController>();
+    final equalizer = context.watch<EqualizerController>();
+    final sleepTimer = context.watch<SleepTimerController>();
+    final player = context.watch<PlayerController>();
     final repo = context.read<MusicRepository>();
 
     return ThemedScreen(
@@ -98,6 +108,37 @@ class SettingsScreen extends StatelessWidget {
                     _SettingsSection(
                       title: 'PLAYBACK & AUDIO',
                       children: [
+                        _SettingsTile(
+                          icon: Icons.equalizer_rounded,
+                          title: 'Audio Equalizer (DSP)',
+                          subtitle: equalizer.enabled
+                              ? 'Enabled · ${equalizer.preset.label} preset'
+                              : 'Disabled · Tap to configure 5-band EQ',
+                          trailing: _Chip(
+                            label: equalizer.enabled ? equalizer.preset.label : 'Off',
+                          ),
+                          onTap: () => EqualizerSheet.show(context),
+                        ),
+                        _SettingsTile(
+                          icon: Icons.bedtime_rounded,
+                          title: 'Sleep Timer',
+                          subtitle: sleepTimer.isActive
+                              ? 'Active · ${sleepTimer.preset.label}'
+                              : 'Off · Auto-pause playback',
+                          trailing: _Chip(
+                            label: sleepTimer.isActive ? sleepTimer.preset.label : 'Off',
+                          ),
+                          onTap: () => SleepTimerDialog.show(context),
+                        ),
+                        _SettingsTile(
+                          icon: Icons.speed_rounded,
+                          title: 'Playback Speed',
+                          subtitle: '${player.speed.toStringAsFixed(1)}x normal speed',
+                          trailing: _Chip(
+                            label: '${player.speed.toStringAsFixed(1)}x',
+                          ),
+                          onTap: () => _showSpeedDialog(context, player),
+                        ),
                         _SettingsTile(
                           icon: Icons.high_quality_rounded,
                           title: 'Streaming Bitrate',
@@ -270,6 +311,34 @@ class SettingsScreen extends StatelessWidget {
                     ),
                     const SizedBox(height: 16),
                     _SettingsSection(
+                      title: 'BACKUP & RESTORE DATA',
+                      children: [
+                        _SettingsTile(
+                          icon: Icons.upload_file_rounded,
+                          title: 'Export Backup JSON',
+                          subtitle:
+                              'Export liked songs, playlists, history, and equalizer presets.',
+                          trailing: Icon(
+                            Icons.chevron_right_rounded,
+                            color: p.muted,
+                          ),
+                          onTap: () => _showExportBackupDialog(context),
+                        ),
+                        _SettingsTile(
+                          icon: Icons.download_rounded,
+                          title: 'Restore from JSON Backup',
+                          subtitle:
+                              'Import and restore library data from a JSON backup payload.',
+                          trailing: Icon(
+                            Icons.chevron_right_rounded,
+                            color: p.muted,
+                          ),
+                          onTap: () => _showRestoreBackupDialog(context),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    _SettingsSection(
                       title: 'ABOUT MELOFY',
                       children: [
                         Padding(
@@ -295,7 +364,7 @@ class SettingsScreen extends StatelessWidget {
                                       border: Border.all(color: p.border),
                                     ),
                                     child: Text(
-                                      'v1.3.0+3',
+                                      'v1.4.0+4',
                                       style: AppText.mono(10, color: p.muted),
                                     ),
                                   ),
@@ -323,6 +392,192 @@ class SettingsScreen extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+
+  static void _showExportBackupDialog(BuildContext context) {
+    final p = context.palette;
+    final jsonStr = BackupService.exportBackupJson(context);
+
+    showDialog<void>(
+      context: context,
+      builder: (dialog) {
+        return AlertDialog(
+          backgroundColor: p.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: p.border),
+          ),
+          title: Text(
+            'Export Library Backup',
+            style: AppText.ui(18, weight: FontWeight.w700, color: p.fg),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Copy this JSON backup payload to transfer your library across devices:',
+                style: AppText.ui(12, color: p.muted),
+              ),
+              const SizedBox(height: 10),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 180),
+                child: Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: p.bg,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: p.border),
+                  ),
+                  child: SingleChildScrollView(
+                    child: SelectableText(
+                      jsonStr,
+                      style: AppText.mono(10.5, color: p.fg),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialog).pop(),
+              child: Text('CLOSE', style: AppText.ui(12, color: p.muted)),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: p.accent,
+                foregroundColor: AppColors.ink,
+              ),
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: jsonStr));
+                Navigator.of(dialog).pop();
+                showSnack(context, 'Backup JSON copied to clipboard');
+              },
+              child: Text(
+                'COPY TO CLIPBOARD',
+                style: AppText.ui(12, weight: FontWeight.w700),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  static void _showRestoreBackupDialog(BuildContext context) {
+    final p = context.palette;
+    final textController = TextEditingController();
+
+    showDialog<void>(
+      context: context,
+      builder: (dialog) {
+        return AlertDialog(
+          backgroundColor: p.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: p.border),
+          ),
+          title: Text(
+            'Restore Library Backup',
+            style: AppText.ui(18, weight: FontWeight.w700, color: p.fg),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Paste your JSON backup payload below to restore likes, playlists, and settings:',
+                style: AppText.ui(12, color: p.muted),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: textController,
+                maxLines: 5,
+                style: AppText.mono(11, color: p.fg),
+                decoration: InputDecoration(
+                  hintText: 'Paste backup JSON here...',
+                  filled: true,
+                  fillColor: p.bg,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(8),
+                    borderSide: BorderSide(color: p.border),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialog).pop(),
+              child: Text('CANCEL', style: AppText.ui(12, color: p.muted)),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: p.accent,
+                foregroundColor: AppColors.ink,
+              ),
+              onPressed: () async {
+                final input = textController.text.trim();
+                if (input.isNotEmpty) {
+                  final ok = await BackupService.restoreBackupJson(context, input);
+                  if (dialog.mounted) Navigator.of(dialog).pop();
+                  if (context.mounted) {
+                    showSnack(
+                      context,
+                      ok ? 'Library restored successfully!' : 'Invalid backup JSON format',
+                    );
+                  }
+                }
+              },
+              child: Text(
+                'RESTORE',
+                style: AppText.ui(12, weight: FontWeight.w700),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  static void _showSpeedDialog(BuildContext context, PlayerController player) {
+    final p = context.palette;
+    showDialog<void>(
+      context: context,
+      builder: (dialog) {
+        return AlertDialog(
+          backgroundColor: p.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+            side: BorderSide(color: p.border),
+          ),
+          title: Text(
+            'Playback Speed',
+            style: AppText.ui(18, weight: FontWeight.w700, color: p.fg),
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final speed in [0.5, 0.8, 1.0, 1.25, 1.5, 2.0])
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    '${speed}x',
+                    style: AppText.ui(14, color: p.fg, weight: FontWeight.w600),
+                  ),
+                  trailing: (player.speed - speed).abs() < 0.01
+                      ? Icon(Icons.check_circle_rounded, color: p.accentText)
+                      : null,
+                  onTap: () {
+                    player.setSpeed(speed);
+                    Navigator.of(dialog).pop();
+                  },
+                ),
+            ],
+          ),
+        );
+      },
     );
   }
 

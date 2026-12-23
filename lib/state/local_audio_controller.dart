@@ -3,8 +3,8 @@ import 'package:flutter/widgets.dart';
 
 import '../data/models.dart';
 
-/// Controller for querying and playing local offline audio files
-/// directly from the user's device storage.
+/// Controller for querying, searching, and organizing local offline audio
+/// files directly from the user's device storage.
 class LocalAudioController extends ChangeNotifier {
   LocalAudioController() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -12,18 +12,47 @@ class LocalAudioController extends ChangeNotifier {
     });
   }
 
-  static const _channel = MethodChannel('com.bestminders.music_app/local_audio');
+  static const _channel =
+      MethodChannel('com.bestminders.music_app/local_audio');
 
   bool _loading = false;
   bool _hasPermission = false;
   List<Track> _tracks = [];
+  String _filterQuery = '';
   String? _error;
 
   bool get isLoading => _loading;
   bool get hasPermission => _hasPermission;
-  List<Track> get tracks => List.unmodifiable(_tracks);
+  List<Track> get rawTracks => List.unmodifiable(_tracks);
+  List<Track> get tracks => filteredTracks;
   String? get error => _error;
-  int get count => _tracks.length;
+  int get count => filteredTracks.length;
+  String get filterQuery => _filterQuery;
+
+  List<Track> get filteredTracks {
+    if (_filterQuery.isEmpty) return List.unmodifiable(_tracks);
+    final q = _filterQuery.toLowerCase();
+    return _tracks.where((t) {
+      return t.title.toLowerCase().contains(q) ||
+          t.artist.toLowerCase().contains(q) ||
+          t.album.toLowerCase().contains(q);
+    }).toList();
+  }
+
+  /// Groups local tracks by directory path / album for folder-based browsing.
+  Map<String, List<Track>> get tracksByFolder {
+    final map = <String, List<Track>>{};
+    for (final track in filteredTracks) {
+      final folder = track.album.isNotEmpty ? track.album : 'Device Audio';
+      map.putIfAbsent(folder, () => []).add(track);
+    }
+    return map;
+  }
+
+  void setFilter(String query) {
+    _filterQuery = query.trim();
+    notifyListeners();
+  }
 
   Future<void> checkAndLoad() async {
     try {
@@ -109,4 +138,3 @@ class LocalAudioController extends ChangeNotifier {
     }
   }
 }
-

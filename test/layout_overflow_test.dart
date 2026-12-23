@@ -7,16 +7,19 @@ import 'package:music_app/data/lyrics_repository.dart';
 import 'package:music_app/data/models.dart';
 import 'package:music_app/data/music_repository.dart';
 import 'package:music_app/data/catalog.dart';
+import 'package:music_app/data/search_history_store.dart';
 import 'package:music_app/main.dart';
 import 'package:music_app/personalization/location_source.dart';
 import 'package:music_app/personalization/personalization_controller.dart';
 import 'package:music_app/recommendation/controller.dart';
 import 'package:music_app/state/accent_controller.dart';
+import 'package:music_app/state/equalizer_controller.dart';
 import 'package:music_app/state/home_controller.dart';
 import 'package:music_app/state/library_controller.dart';
 import 'package:music_app/state/local_audio_controller.dart';
 import 'package:music_app/state/lyrics_controller.dart';
 import 'package:music_app/state/player_controller.dart';
+import 'package:music_app/state/sleep_timer_controller.dart';
 import 'package:music_app/state/stream_quality_controller.dart';
 import 'package:music_app/state/theme_mode_controller.dart';
 import 'package:music_app/ui/navigation.dart';
@@ -69,6 +72,10 @@ class _FakeRepo implements MusicRepository {
   @override
   Future<List<Track>> searchTracks(String query, {int limit = 20}) async =>
       _tracks.take(limit).toList();
+
+  @override
+  Future<SearchSuggestions> searchSuggest(String query) async =>
+      const SearchSuggestions();
 
   @override
   Future<List<ArtistSummary>> searchArtists(
@@ -216,6 +223,29 @@ class _FakePlayer extends ChangeNotifier implements PlayerController {
   @override
   Stream<String> get errors => const Stream.empty();
   @override
+  double speed = 1.0;
+  @override
+  double volumeFadeFactor = 1.0;
+  @override
+  double crossfadeDurationSeconds = 0.0;
+  @override
+  AndroidEqualizer? androidEqualizer;
+  @override
+  Future<void> setSpeed(double speed) async {
+    this.speed = speed;
+    notifyListeners();
+  }
+  @override
+  void setVolumeFadeFactor(double factor) {
+    volumeFadeFactor = factor;
+    notifyListeners();
+  }
+  @override
+  void setCrossfadeDurationSeconds(double seconds) {
+    crossfadeDurationSeconds = seconds;
+    notifyListeners();
+  }
+  @override
   void togglePlay() {
     isPlaying = !isPlaying;
     notifyListeners();
@@ -272,7 +302,10 @@ Future<void> _pumpApp(
         ChangeNotifierProvider.value(value: library),
         ChangeNotifierProvider.value(value: themeMode),
         ChangeNotifierProvider.value(value: streamQuality),
+        ChangeNotifierProvider.value(value: SearchHistoryStore(prefs)),
         ChangeNotifierProvider<PlayerController>.value(value: player),
+        ChangeNotifierProvider.value(value: EqualizerController(prefs)),
+        ChangeNotifierProvider(create: (_) => SleepTimerController(player)),
         ChangeNotifierProvider(
           lazy: false,
           create: (context) => LyricsController(

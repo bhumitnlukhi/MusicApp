@@ -80,6 +80,9 @@ class RecommendationController extends ChangeNotifier {
   Set<String> get blockedTracks => Set.unmodifiable(_blockedTracks);
   Set<String> get blockedArtists => Set.unmodifiable(_blockedArtists);
 
+  final _earlySkipEvents = StreamController<Track>.broadcast();
+  Stream<Track> get earlySkipEvents => _earlySkipEvents.stream;
+
   Future<void>? _starting;
 
   /// Safe to call from several places; they all wait for the same load.
@@ -222,8 +225,9 @@ class RecommendationController extends ChangeNotifier {
     _filling = true;
     try {
       await player.playTracks([seed]);
+      player.markRadioSession();
       if (player.current?.id != seed.id) return;
-      await _appendRadioUpNext(seed, limit: 12, maxQueue: 13);
+      await _fillRadioTail(seed, limit: 12);
     } catch (e) {
       debugPrint('Radio queue failed: $e');
     } finally {
@@ -231,39 +235,34 @@ class RecommendationController extends ChangeNotifier {
     }
   }
 
-  /// Appends radio picks after the current song without replacing playback.
-  Future<void> _appendRadioUpNext(
-    Track seed, {
-    required int limit,
-    required int maxQueue,
-  }) async {
-    final radioTracks = await radio(seed, limit: math.max(limit + 4, 16));
-    if (player.current?.id != seed.id) return;
+  /// Refills only the radio tail lane of the queue.
+  Future<void> _fillRadioTail(Track seed, {int limit = 12}) async {
+    if (!autoplay) return;
+    _filling = true;
+    try {
+      final sess = player.session;
+      final seeds = sess?.radioSeeds(seed) ?? [seed];
+      final radioTracks = await radio(seeds.first, limit: math.max(limit + 4, 16));
+      if (player.current?.id != seed.id) return;
 
-    final history = library.recent;
-    final next = UpNext.pick(
-      seed: seed,
-      pool: radioTracks,
-      limit: limit,
-      avoid: history,
-    );
+      final history = library.recent;
+      final next = UpNext.pick(
+        seed: seed,
+        pool: radioTracks,
+        limit: limit,
+        avoid: history,
+      );
 
-    final queuedTracks = List<Track>.of(player.queue);
-    final queued = {for (final t in queuedTracks) t.id};
-    for (final track in next) {
-      if (queuedTracks.length >= maxQueue) break;
-      if (queued.contains(track.id)) continue;
-      if (engine.blockedTracks.contains(track.id)) continue;
-      if (queuedTracks.any(
-        (q) => sameWork(q, track) || nearDuplicateTitle(q, track),
-      )) {
-        continue;
+      final radioSession = player.session?.radioMode ?? player.queue.length <= 1;
+      if (radioSession) {
+        await player.replaceRadioTail(next);
+      } else {
+        await player.appendRadioTail(next);
       }
-      if (songKindsConflict(seed, track)) continue;
-      if (_fromHistory(track, history)) continue;
-      await player.addToQueue(track);
-      queued.add(track.id);
-      queuedTracks.add(track);
+    } catch (e) {
+      debugPrint('Radio tail fill failed: $e');
+    } finally {
+      _filling = false;
     }
   }
 
@@ -494,7 +493,12 @@ class RecommendationController extends ChangeNotifier {
       );
       unawaited(_continueIfQueueEnded());
     }
-    if (player.upNext.length <= 2) unawaited(_maybeFill());
+    final radioMode = player.session?.radioMode == true;
+    final remaining = radioMode
+        ? player.session!.radioTail.length
+        : player.upNext.length;
+    final threshold = radioMode ? 4 : 2;
+    if (remaining <= threshold) unawaited(_maybeFill());
   }
 
   void _recordLeave(Track track) {
@@ -519,6 +523,9 @@ class RecommendationController extends ChangeNotifier {
         durationMs: dur.inMilliseconds,
         source: 'player',
       );
+      if (pos.inSeconds < 30) {
+        _earlySkipEvents.add(track);
+      }
       _maybeBlockArtist(track);
     }
   }
@@ -541,16 +548,19 @@ class RecommendationController extends ChangeNotifier {
   Future<void> _maybeFill() async {
     if (!autoplay || _filling) return;
     if (player.loopMode != LoopMode.off) return;
-    if (player.current == null || player.upNext.length > 2) return;
-    _filling = true;
-    try {
-      final seed = player.current!;
-      final before = player.queue.length;
-      await _appendRadioUpNext(seed, limit: 10, maxQueue: before + 8);
-    } catch (e) {
-      debugPrint('Autoplay fill failed: $e');
-    } finally {
-      _filling = false;
+    final curr = player.current;
+    if (curr == null) return;
+    final sess = player.session;
+    if (sess != null && sess.radioMode) {
+      if (sess.radioTail.length <= 4) {
+        await _fillRadioTail(curr, limit: 12);
+      }
+      return;
+    }
+    // Album / playlist / liked lists keep their own upcoming songs. Radio
+    // only extends the session after that list is nearly finished.
+    if (player.upNext.length <= 2) {
+      await _fillRadioTail(curr, limit: 12);
     }
   }
 
@@ -559,27 +569,8 @@ class RecommendationController extends ChangeNotifier {
     if (player.upNext.isNotEmpty) return;
     final seed = player.current;
     if (seed == null) return;
-    try {
-      final next = await radio(seed, limit: 16);
-      final fresh = UpNext.pick(
-        seed: seed,
-        pool: next,
-        limit: 12,
-        avoid: library.recent,
-      );
-      if (fresh.isEmpty) return;
-      await player.playTracks(fresh);
-    } catch (e) {
-      debugPrint('Autoplay continue failed: $e');
-    }
+    await _fillRadioTail(seed, limit: 12);
   }
-
-  static bool _fromHistory(Track track, List<Track> history) => history.any(
-    (past) =>
-        past.id == track.id ||
-        sameWork(past, track) ||
-        nearDuplicateTitle(past, track),
-  );
 
   void _cacheExplanations(List<RankedTrack> ranked) {
     for (final item in ranked) {
@@ -714,6 +705,7 @@ class RecommendationController extends ChangeNotifier {
     _flush?.cancel();
     _coFlush?.cancel();
     _pendingWrites.clear();
+    _earlySkipEvents.close();
     library.removeListener(_onLibrary);
     player.removeListener(_onPlayer);
     unawaited(_positionSub?.cancel());

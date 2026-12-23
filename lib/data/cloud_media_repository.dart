@@ -4,6 +4,7 @@ import 'package:dart_des/dart_des.dart';
 import 'package:flutter/foundation.dart';
 import 'package:dio/dio.dart';
 
+import '../search/canonical_ranker.dart';
 import '../state/stream_quality_controller.dart';
 import 'models.dart';
 import 'music_repository.dart';
@@ -373,13 +374,70 @@ class CloudMediaRepository implements MusicRepository {
   }
 
   @override
+  Future<SearchSuggestions> searchSuggest(String query) =>
+      _cached('suggest:$query', () async {
+        final q = query.trim();
+        if (q.isEmpty) return const SearchSuggestions();
+        final res = await _request(
+          call: 'autocomplete.get',
+          queryParameters: {'query': q},
+        );
+
+        List<Track> songs = const [];
+        List<ArtistSummary> artists = const [];
+        List<AlbumSummary> albums = const [];
+        List<String> topQueries = const [];
+
+        if (res['songs'] is Map && res['songs']['data'] is List) {
+          final list = res['songs']['data'] as List;
+          songs = list
+              .whereType<Map<String, dynamic>>()
+              .map((item) => item.containsKey('more_info') ? _mapTrackFromMoreInfo(item) : _mapTrack(item))
+              .whereType<Track>()
+              .toList();
+        }
+
+        if (res['artists'] is Map && res['artists']['data'] is List) {
+          final list = res['artists']['data'] as List;
+          artists = list
+              .whereType<Map<String, dynamic>>()
+              .map(_mapArtistSummary)
+              .toList();
+        }
+
+        if (res['albums'] is Map && res['albums']['data'] is List) {
+          final list = res['albums']['data'] as List;
+          albums = list
+              .whereType<Map<String, dynamic>>()
+              .map(_mapAlbumSummary)
+              .toList();
+        }
+
+        if (res['topquery'] is Map && res['topquery']['data'] is List) {
+          final list = res['topquery']['data'] as List;
+          topQueries = [
+            for (final item in list)
+              if (item is Map && item['query'] != null)
+                item['query'].toString().trim(),
+          ];
+        }
+
+        return SearchSuggestions(
+          songs: songs,
+          artists: artists,
+          albums: albums,
+          topQueries: topQueries,
+        );
+      });
+
+  @override
   Future<List<Track>> searchTracks(String query, {int limit = 20}) =>
       _cached('tracks:$query:$limit', () async {
         final res = await _request(
           call: 'search.getResults',
           queryParameters: {
             'q': query,
-            'p': 0,
+            'p': 1,
             'n': limit,
             'sort': 'popularity',
             'category': 'best',
@@ -815,36 +873,8 @@ class CloudMediaRepository implements MusicRepository {
       .trim();
 
   List<Track> _sortAndRankTracks(List<Track> tracks, String query) {
-    final q = query.trim().toLowerCase();
-    if (q.isEmpty || tracks.isEmpty) return tracks;
-
-    final sorted = List<Track>.from(tracks);
-    sorted.sort((a, b) {
-      final titleA = a.title.toLowerCase();
-      final titleB = b.title.toLowerCase();
-
-      // 1. Exact match priority
-      final exactA = titleA == q ? 1 : 0;
-      final exactB = titleB == q ? 1 : 0;
-      if (exactA != exactB) return exactB.compareTo(exactA);
-
-      // 2. Starts with query priority
-      final startsA = titleA.startsWith(q) ? 1 : 0;
-      final startsB = titleB.startsWith(q) ? 1 : 0;
-      if (startsA != startsB) return startsB.compareTo(startsA);
-
-      // 3. Popularity (playCount) priority
-      final playsA = a.playCount ?? 0;
-      final playsB = b.playCount ?? 0;
-      if (playsA != playsB) return playsB.compareTo(playsA);
-
-      // 4. Substring containment relevance
-      final containsA = titleA.contains(q) ? 1 : 0;
-      final containsB = titleB.contains(q) ? 1 : 0;
-      return containsB.compareTo(containsA);
-    });
-
-    return sorted;
+    if (query.trim().isEmpty || tracks.isEmpty) return tracks;
+    return CanonicalRanker.rankAndCollapse(tracks, query);
   }
 }
 

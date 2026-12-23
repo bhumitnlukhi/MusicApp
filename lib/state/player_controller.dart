@@ -6,6 +6,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 
 import '../data/models.dart';
+import '../recommendation/queue_session.dart';
 import 'stream_quality_controller.dart';
 
 /// Owns the single [AudioPlayer] and the play queue.
@@ -66,7 +67,11 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
   /// Prevents recursive bitrate retries for the same track/url.
   bool _retryingBitrate = false;
 
-  final _player = AudioPlayer(
+  final _equalizer = AndroidEqualizer();
+  late final _player = AudioPlayer(
+    audioPipeline: AudioPipeline(
+      androidAudioEffects: [_equalizer],
+    ),
     audioLoadConfiguration: const AudioLoadConfiguration(
       androidLoadControl: AndroidLoadControl(
         minBufferDuration: Duration(seconds: 15),
@@ -84,6 +89,9 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
   bool _shuffle = false;
   List<Track>? _unshuffledUpcoming;
   String? _lastStartedId;
+  double _crossfadeDurationSeconds = 0.0;
+  double _volumeFadeFactor = 1.0;
+  QueueSession? _queueSession;
 
   /// Bumped on every [playTracks] so a slow refresh can't start the wrong song.
   int _generation = 0;
@@ -94,6 +102,34 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
   int? _acceptedIndex;
 
   // ---- read state ----------------------------------------------------------
+
+  QueueSession? get session => _queueSession;
+
+  void initSession(Track anchor, {bool radioMode = false}) {
+    _queueSession = QueueSession(anchor: anchor, radioMode: radioMode);
+    notifyListeners();
+  }
+
+  /// Marks the current session as search / seed radio after [playTracks].
+  void markRadioSession() {
+    final sess = _queueSession;
+    if (sess == null) return;
+    sess.radioMode = true;
+    notifyListeners();
+  }
+
+  void _syncSessionLanes() {
+    final sess = _queueSession;
+    final idx = _index;
+    if (sess == null || idx == null || _queue.isEmpty) return;
+    sess.syncUpcoming({
+      for (var i = idx + 1; i < _queue.length; i++) _queue[i].id,
+    });
+  }
+  AndroidEqualizer? get androidEqualizer => _equalizer;
+  double get speed => _player.speed;
+  double get volumeFadeFactor => _volumeFadeFactor;
+  double get crossfadeDurationSeconds => _crossfadeDurationSeconds;
 
   List<Track> get queue => List.unmodifiable(_queue);
   int? get currentIndex => _index;
@@ -129,6 +165,7 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
     _acceptedIndex = start;
     _queue = List.of(tracks);
     _index = start;
+    _queueSession = QueueSession(anchor: tracks[start]);
     _shuffle = false;
     _unshuffledUpcoming = null;
     _lastStartedId = null;
@@ -207,6 +244,23 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
     _player.play();
   }
 
+  Future<void> setSpeed(double speed) async {
+    final clamped = speed.clamp(0.5, 2.0);
+    await _player.setSpeed(clamped);
+    notifyListeners();
+  }
+
+  void setVolumeFadeFactor(double factor) {
+    _volumeFadeFactor = factor.clamp(0.0, 1.0);
+    _player.setVolume(_volumeFadeFactor);
+    notifyListeners();
+  }
+
+  void setCrossfadeDurationSeconds(double seconds) {
+    _crossfadeDurationSeconds = seconds.clamp(0.0, 12.0);
+    notifyListeners();
+  }
+
   void cycleRepeat() {
     final next = switch (_player.loopMode) {
       LoopMode.off => LoopMode.all,
@@ -218,8 +272,62 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
 
   // ---- queue editing -------------------------------------------------------
 
+  Future<void> replaceRadioTail(List<Track> newRadioTail) async {
+    final idx = _index ?? 0;
+    final sess = _queueSession;
+    final oldRadioIds = {
+      if (sess != null) for (final track in sess.radioTail) track.id,
+    };
+    if (sess != null) {
+      sess.replaceRadioTail(newRadioTail);
+    }
+
+    // Drop unplayed radio songs by id so shuffle / mixed lanes cannot wipe
+    // Play-next tracks or the rest of an album list.
+    if (oldRadioIds.isNotEmpty) {
+      for (var i = _queue.length - 1; i > idx; i--) {
+        if (!oldRadioIds.contains(_queue[i].id)) continue;
+        _queue.removeAt(i);
+        await _player.removeAudioSourceAt(i);
+      }
+    } else if (sess == null && idx + 1 < _queue.length) {
+      final startIdx = idx + 1;
+      final endIdx = _queue.length;
+      _queue.removeRange(startIdx, endIdx);
+      await _player.removeAudioSourceRange(startIdx, endIdx);
+    }
+
+    final queued = {for (final track in _queue) track.id};
+    for (final track in newRadioTail) {
+      if (track.id.isEmpty || !queued.add(track.id)) continue;
+      _queue.add(track);
+      await _player.addAudioSource(_source(track));
+    }
+    notifyListeners();
+  }
+
+  /// Appends radio songs after the current list without removing album /
+  /// playlist tracks that are still upcoming.
+  Future<void> appendRadioTail(List<Track> extra) async {
+    if (extra.isEmpty) return;
+    final sess = _queueSession;
+    final queued = {for (final t in _queue) t.id};
+    final fresh = [
+      for (final track in extra)
+        if (track.id.isNotEmpty && queued.add(track.id)) track,
+    ];
+    if (fresh.isEmpty) return;
+    sess?.appendRadioTail(fresh);
+    for (final track in fresh) {
+      _queue.add(track);
+      await _player.addAudioSource(_source(track));
+    }
+    notifyListeners();
+  }
+
   Future<void> playNext(Track track) async {
     if (current == null) return playTracks([track]);
+    _queueSession?.addUserTrack(track, playNext: true);
     final at = _index! + 1;
     _queue.insert(at, track);
     notifyListeners();
@@ -228,16 +336,28 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> addToQueue(Track track) async {
     if (current == null) return playTracks([track]);
-    _queue.add(track);
+    _queueSession?.addUserTrack(track, playNext: false);
+    final userIds = {
+      for (final queued in _queueSession?.userQueue ?? const <Track>[])
+        queued.id,
+    };
+    var insertAt = _index! + 1;
+    for (var i = _index! + 1; i < _queue.length; i++) {
+      if (userIds.contains(_queue[i].id) && _queue[i].id != track.id) {
+        insertAt = i + 1;
+      }
+    }
+    _queue.insert(insertAt, track);
     _unshuffledUpcoming?.add(track);
     notifyListeners();
-    await _player.addAudioSource(_source(track));
+    await _player.insertAudioSource(insertAt, _source(track));
   }
 
   Future<void> removeAt(int index) async {
     if (index == _index || index < 0 || index >= _queue.length) return;
     final removed = _queue.removeAt(index);
     _unshuffledUpcoming?.remove(removed);
+    _queueSession?.removeTrack(removed);
     notifyListeners();
     await _player.removeAudioSourceAt(index);
   }
@@ -257,6 +377,7 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
     _queue.removeRange(start, end);
     _unshuffledUpcoming = null;
     _shuffle = false;
+    _queueSession?.clearUpcoming();
     notifyListeners();
     await _player.removeAudioSourceRange(start, end);
   }
@@ -358,7 +479,15 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
     final armed = _acceptedIndex;
     // Drop the index the player emits while it is still loading the queue.
     if (armed != null && index != armed) return;
+    final leaving = current;
     _index = index;
+    final sess = _queueSession;
+    if (leaving != null &&
+        sess != null &&
+        sess.radioTail.any((t) => t.id == leaving.id)) {
+      sess.completedRadioCount++;
+    }
+    _syncSessionLanes();
     // User-started plays are recorded once setAudioSources succeeds. This
     // path is auto-advance and skip, after the load has settled.
     if (armed == null) _commitHistory();

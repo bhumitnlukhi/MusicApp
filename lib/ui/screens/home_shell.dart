@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/theme/app_theme.dart';
+import '../../data/models.dart';
 import '../../recommendation/controller.dart';
 import '../../state/player_controller.dart';
 import '../widgets/common.dart';
@@ -30,12 +31,29 @@ class _HomeShellState extends State<HomeShell> {
   int _tab = 0;
   final _searchFocus = FocusNode();
   StreamSubscription<String>? _errorSub;
+  StreamSubscription<Track>? _skipSub;
 
   @override
   void initState() {
     super.initState();
     _errorSub = context.read<PlayerController>().errors.listen((message) {
       if (mounted) showSnack(context, message);
+    });
+    _skipSub = context.read<RecommendationController>().earlySkipEvents.listen((track) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Skipped "${track.title}"'),
+          action: SnackBarAction(
+            label: 'Less like this',
+            onPressed: () {
+              context.read<RecommendationController>().lessLikeThis(track);
+            },
+          ),
+          duration: const Duration(seconds: 4),
+        ),
+      );
     });
     // Bind autoplay even before the user opens For You.
     context.read<RecommendationController>();
@@ -44,6 +62,7 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void dispose() {
     _errorSub?.cancel();
+    _skipSub?.cancel();
     _searchFocus.dispose();
     super.dispose();
   }
@@ -56,8 +75,23 @@ class _HomeShellState extends State<HomeShell> {
   @override
   Widget build(BuildContext context) {
     final dark = _tabIsDark[_tab];
-    // System back pops a pushed screen first. On the shell itself it returns
-    // to Home instead of leaving the app from Search, Library, or Liked.
+    final isWide = MediaQuery.sizeOf(context).width >= 600;
+
+    final tabStack = _TabStack(
+      index: _tab,
+      children: [
+        DiscoverScreen(
+          onOpenSearch: () {
+            _select(1);
+            _searchFocus.requestFocus();
+          },
+        ),
+        SearchScreen(focusNode: _searchFocus),
+        const LibraryScreen(),
+        const CollectionScreen(source: LikedSource(), embedded: true),
+      ],
+    );
+
     return PopScope(
       canPop: _tab == 0,
       onPopInvokedWithResult: (didPop, _) {
@@ -66,27 +100,30 @@ class _HomeShellState extends State<HomeShell> {
       child: ThemedScreen(
         dark: dark,
         child: Scaffold(
-          body: _TabStack(
-            index: _tab,
-            children: [
-              DiscoverScreen(
-                onOpenSearch: () {
-                  _select(1);
-                  _searchFocus.requestFocus();
-                },
-              ),
-              SearchScreen(focusNode: _searchFocus),
-              const LibraryScreen(),
-              const CollectionScreen(source: LikedSource(), embedded: true),
-            ],
-          ),
-          bottomNavigationBar: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const MiniPlayer(),
-              _BottomNav(selected: _tab, onSelect: _select),
-            ],
-          ),
+          body: isWide
+              ? Row(
+                  children: [
+                    _SideNavRail(selected: _tab, onSelect: _select),
+                    Expanded(
+                      child: Column(
+                        children: [
+                          Expanded(child: tabStack),
+                          const MiniPlayer(),
+                        ],
+                      ),
+                    ),
+                  ],
+                )
+              : tabStack,
+          bottomNavigationBar: isWide
+              ? null
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const MiniPlayer(),
+                    _BottomNav(selected: _tab, onSelect: _select),
+                  ],
+                ),
         ),
       ),
     );
@@ -330,6 +367,83 @@ class _NavIcon extends StatelessWidget {
           child: Text(label, maxLines: 1),
         ),
       ],
+    );
+  }
+}
+
+class _SideNavRail extends StatelessWidget {
+  const _SideNavRail({required this.selected, required this.onSelect});
+
+  final int selected;
+  final ValueChanged<int> onSelect;
+
+  static const _items = [
+    (Icons.home_outlined, Icons.home_rounded, 'Home'),
+    (Icons.search_rounded, Icons.search_rounded, 'Search'),
+    (Icons.library_music_outlined, Icons.library_music_rounded, 'Library'),
+    (Icons.favorite_border_rounded, Icons.favorite_rounded, 'Liked'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final pill = p.isDark ? p.accent : AppColors.ink;
+
+    return Container(
+      width: 84,
+      decoration: BoxDecoration(
+        color: p.bg,
+        border: Border(right: BorderSide(color: p.border)),
+      ),
+      child: SafeArea(
+        right: false,
+        child: SingleChildScrollView(
+          physics: const ClampingScrollPhysics(),
+          child: Column(
+            children: [
+              const SizedBox(height: 12),
+              Text(
+                'MELOFY',
+                style: AppText.ui(
+                  11,
+                  weight: FontWeight.w900,
+                  color: p.accentText,
+                  letterSpacing: 2,
+                ),
+              ),
+              const SizedBox(height: 12),
+              for (var i = 0; i < _items.length; i++)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
+                  child: Semantics(
+                    button: true,
+                    selected: i == selected,
+                    label: _items[i].$3,
+                    child: Pressable(
+                      onTap: () => onSelect(i),
+                      scale: 0.88,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        decoration: BoxDecoration(
+                          color: i == selected
+                              ? pill.withValues(alpha: p.isDark ? 0.2 : 0.1)
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: _NavIcon(
+                          selected: i == selected,
+                          icon: _items[i].$1,
+                          selectedIcon: _items[i].$2,
+                          label: _items[i].$3,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

@@ -6,9 +6,79 @@
 |---|---|---|---|
 | 1st | **1.1.0** | 1 | First live series build |
 | 2nd | **1.2.0** | 2 | Follow-up release |
-| 3rd | **1.3.0** | **3** | Phases 1–3 complete (this release) |
+| 3rd | **1.3.0** | 3 | Phases 1–3 complete |
+| 4th | **1.4.0** | **4** | Search ranking, lyric resolve, living radio queue, audio controls |
 
-Semver: bump **minor** for a feature wave; bump **patch** (e.g. 1.3.1) only for hotfixes. Always increase `versionCode` (`+N` in `pubspec.yaml`) for every store/sideload upload.
+Semver: bump **minor** for a feature wave; bump **patch** (e.g. 1.4.1) only for hotfixes. Always increase `versionCode` (`+N` in `pubspec.yaml`) for every store/sideload upload.
+
+---
+
+# Melofy v1.4.0 Release Notes
+
+**Release Date:** December 2026  
+**Version:** 1.4.0  
+**Build Number:** 4  
+**Status:** Fourth release in the 1.x series — search/queue work plus audio and layout polish  
+
+---
+
+## What's New in v1.4.0
+
+### Search
+- Song search uses catalog page **`p=1`**, then on-device **canonical ranking** so popular original recordings sit ahead of karaoke, lofi, remix, and slowed copies unless the query asked for that edition.
+- Same-work versions collapse under one row, with an **Other versions** expander.
+- **Top Result** card for the best song, artist, or album.
+- Lyric taps go through **`LyricResolver`**: re-rank LRCLIB hits, search the catalog, score by title / artist / duration / play count. Playback no longer falls back to the first catalog hit without scoring.
+- Tapping a song or lyric match still plays **only that seed**. Up Next is radio, not the search result list.
+- Trending Now taps start seed radio instead of dumping the whole trending list.
+- Recent search chips stay on the idle Search screen.
+
+### Queue and radio
+- Search / lyric playback opens a **living session**: Now Playing, Your Queue, and Radio from the seed.
+- Play next / Add to queue stay in **Your Queue**. Radio refill replaces only the radio tail.
+- Album, playlist, and Liked playback keep the rest of the list. Autoplay appends radio only when that list is nearly finished.
+- Radio fill skips same-work copies, listening history, mood clashes, and edition tracks when the seed is an original.
+- Early skip shows a **Less like this** snack.
+- After two completed radio songs, the session may follow the current song. Live fill still requests radio for that current seed.
+- Queue swipe and radio refill follow track ids, so shuffle does not wipe Play-next songs or the rest of an album list.
+
+### Playback and audio
+- **5-band equalizer** with Flat / Bass / Treble / Vocal / Rock / Pop / custom gains (Android DSP).
+- **Sleep timer**: 15 / 30 / 45 / 60 minutes, end of track, or custom; volume fades over the last 30 seconds.
+- **Playback speed** 0.5x–2.0x.
+- Now Playing can switch between artwork and an animated spectrum view.
+- Mini player shows a sleep-timer badge while a timer is active.
+
+### Layout, library, and settings
+- Side **navigation rail** on widths ≥ 600 dp.
+- Landscape Now Playing split: artwork on the left, controls on the right.
+- **JSON backup / restore** for likes, playlists, recents, EQ, bitrate, and search history.
+- Settings About chip shows **v1.4.0+4**.
+
+### Docs
+- README, release notes, search/queue plan, and development plan synced to **1.4.0+4**.
+
+---
+
+## Verification notes for this release
+
+Checked against the current tree before versioning:
+
+- `flutter analyze`: no issues.
+- `flutter test`: 111 passed, 1 skipped. Live catalog probes in `test/search_queue_phase0_test.dart` run only with `--dart-define=MELOFY_LIVE_PROBE=true`.
+- Search ranking, lyric resolve, queue session, radio pool, EQ, sleep timer, backup, and layout tests are in the suite.
+- Fixed before the version bump: autoplay no longer wipes an album / playlist queue; session lanes stay in sync after skip / remove / advance; radio refill and Queue swipe follow track ids after shuffle.
+
+Still open (not claimed as done in this release):
+
+- Search autocomplete dropdown while typing.
+- Lyric matches on the All tab.
+- Mood-query rewrite with the listener's languages.
+- Wiring `RadioPool` into the live fill path, co-seed station fetches from the original tapped song, discovery Familiar / Balanced / Discover setting, and 40% seed prefetch.
+- Queue drag-to-reorder.
+- Real crossfade, live FFT visualizer, volume normalization.
+- Licensed Jamendo / Audius fallback (current fallback tracks are placeholders).
+- iOS local-audio scanning.
 
 ---
 
@@ -47,14 +117,6 @@ Semver: bump **minor** for a feature wave; bump **patch** (e.g. 1.3.1) only for 
 
 ### Docs
 - README, competitive analysis, and development plan synced to Phases 1–3 / v1.3.0.
-
----
-
-## Not in this release (later)
-
-- **Phase 4:** EQ, sleep timer, crossfade/gapless, real visualizer → planned **1.4.0**
-- **Phase 5:** Legal catalog fallback, search history/suggestions → planned **1.5.0**
-- **Phase 6:** Tablet layouts, library export/import → planned **1.6.0**
 
 ---
 

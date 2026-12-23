@@ -8,8 +8,10 @@ import '../../data/catalog.dart';
 import '../../data/lyrics_repository.dart';
 import '../../data/models.dart';
 import '../../data/music_repository.dart';
+import '../../data/search_history_store.dart';
 import '../../recommendation/controller.dart';
-import '../../state/player_controller.dart';
+import '../../search/lyric_resolver.dart';
+import '../../search/search_assembler.dart';
 import '../navigation.dart';
 import '../widgets/common.dart';
 import '../widgets/motion.dart';
@@ -124,7 +126,15 @@ class _SearchScreenState extends State<SearchScreen> {
                         ),
                       ),
                     if (_query.isEmpty)
-                      const SliverToBoxAdapter(child: _BrowseContent())
+                      SliverToBoxAdapter(
+                        child: _BrowseContent(
+                          onSelectQuery: (q) {
+                            _controller.text = q;
+                            setState(() => _query = q);
+                            context.read<SearchHistoryStore?>()?.addSearch(q);
+                          },
+                        ),
+                      )
                     else if (_filter == 4)
                       SliverToBoxAdapter(
                         child: _LyricsSearchResults(
@@ -153,7 +163,9 @@ class _SearchScreenState extends State<SearchScreen> {
 }
 
 class _BrowseContent extends StatelessWidget {
-  const _BrowseContent();
+  const _BrowseContent({required this.onSelectQuery});
+
+  final ValueChanged<String> onSelectQuery;
 
   @override
   Widget build(BuildContext context) {
@@ -161,6 +173,7 @@ class _BrowseContent extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        _RecentSearchChips(onSelect: onSelectQuery),
         SectionHeader(
           'Trending Now',
           onSeeAll: () => context.openMix(Catalog.trending),
@@ -177,10 +190,9 @@ class _BrowseContent extends StatelessWidget {
                     child: TrackTile(
                       track: top[i],
                       number: (i + 1).toString().padLeft(2, '0'),
-                      onTap: () => context.read<PlayerController>().playTracks(
-                        tracks,
-                        index: i,
-                      ),
+                      onTap: () => context
+                          .read<RecommendationController>()
+                          .playFromSearch(top[i]),
                     ),
                   ),
               ],
@@ -308,26 +320,41 @@ class _SearchResults extends StatelessWidget {
             subtitle: 'Try a different spelling or search by lyrics.',
           );
         }
+
+        final assembled = SearchAssembler.assemble(
+          query: query,
+          tracks: tracks,
+          artists: artists,
+          albums: albums,
+        );
+
+        final topRes = assembled.topResult;
+        final remainingTracks = assembled.tracks;
+        final remainingArtists = assembled.artists;
+        final remainingAlbums = assembled.albums;
+
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (artists.isNotEmpty) ...[
+            if (topRes != null)
+              _TopResultCard(result: topRes, query: query),
+            if (remainingArtists.isNotEmpty) ...[
               const SectionHeader('Artists'),
               SizedBox(
                 height: ArtistCircle.rowHeight,
                 child: ListView.separated(
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.symmetric(horizontal: 20),
-                  itemCount: artists.length,
+                  itemCount: remainingArtists.length,
                   separatorBuilder: (_, _) => const SizedBox(width: 14),
                   itemBuilder: (_, i) => Entrance(
                     index: i,
-                    child: ArtistCircle(artist: artists[i]),
+                    child: ArtistCircle(artist: remainingArtists[i]),
                   ),
                 ),
               ),
             ],
-            if (albums.isNotEmpty) ...[
+            if (remainingAlbums.isNotEmpty) ...[
               const SectionHeader('Albums'),
               SizedBox(
                 height: 168,
@@ -335,10 +362,10 @@ class _SearchResults extends StatelessWidget {
                   clipBehavior: Clip.none,
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.symmetric(horizontal: 20),
-                  itemCount: albums.length,
+                  itemCount: remainingAlbums.length,
                   separatorBuilder: (_, _) => const SizedBox(width: 12),
                   itemBuilder: (context, i) {
-                    final album = albums[i];
+                    final album = remainingAlbums[i];
                     return Entrance(
                       index: i,
                       child: Pressable(
@@ -379,25 +406,207 @@ class _SearchResults extends StatelessWidget {
                 ),
               ),
             ],
-            if (tracks.isNotEmpty) ...[
+            if (remainingTracks.isNotEmpty) ...[
               const SectionHeader('Songs'),
-              for (var i = 0; i < tracks.length; i++)
-                Entrance(
+              for (var i = 0; i < remainingTracks.length; i++)
+                _TrackWithVersionsTile(
+                  track: remainingTracks[i],
+                  query: query,
                   index: i,
-                  child: TrackTile(
-                    track: tracks[i],
-                    onTap: () {
-                      final rec = context.read<RecommendationController>();
-                      rec.recordSearchPlay(tracks[i], query);
-                      // Play the pick; Up Next is radio, not the search list.
-                      unawaited(rec.playFromSearch(tracks[i]));
-                    },
-                  ),
                 ),
             ],
           ],
         );
       },
+    );
+  }
+}
+
+class _TopResultCard extends StatelessWidget {
+  const _TopResultCard({required this.result, required this.query});
+
+  final TopResult result;
+  final String query;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+      child: Pressable(
+        onTap: () {
+          if (result.type == TopResultType.track && result.track != null) {
+            final rec = context.read<RecommendationController>();
+            rec.recordSearchPlay(result.track!, query);
+            unawaited(rec.playFromSearch(result.track!));
+          } else if (result.type == TopResultType.artist && result.artist != null) {
+            context.openArtist(result.artist!.id);
+          } else if (result.type == TopResultType.album && result.album != null) {
+            context.openAlbum(result.album!.id);
+          }
+        },
+        child: Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: p.surface,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: p.border),
+          ),
+          child: Row(
+            children: [
+              Artwork(
+                url: result.imageUrl,
+                size: 64,
+                radius: result.type == TopResultType.artist ? 32 : 12,
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: p.accent.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        'TOP RESULT',
+                        style: AppText.ui(
+                          9.5,
+                          weight: FontWeight.w700,
+                          color: p.accent,
+                          letterSpacing: 0.8,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      result.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppText.ui(
+                        16,
+                        weight: FontWeight.w700,
+                        color: p.fg,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      result.subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppText.ui(12, color: p.muted),
+                    ),
+                  ],
+                ),
+              ),
+              if (result.type == TopResultType.track)
+                Icon(
+                  Icons.play_circle_fill_rounded,
+                  size: 40,
+                  color: p.accent,
+                )
+              else
+                Icon(
+                  Icons.chevron_right_rounded,
+                  color: p.muted,
+                  size: 24,
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TrackWithVersionsTile extends StatefulWidget {
+  const _TrackWithVersionsTile({
+    required this.track,
+    required this.query,
+    required this.index,
+  });
+
+  final Track track;
+  final String query;
+  final int index;
+
+  @override
+  State<_TrackWithVersionsTile> createState() => _TrackWithVersionsTileState();
+}
+
+class _TrackWithVersionsTileState extends State<_TrackWithVersionsTile> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final track = widget.track;
+    final otherVersions = track.otherVersions;
+
+    return Entrance(
+      index: widget.index,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          TrackTile(
+            track: track,
+            onTap: () {
+              final rec = context.read<RecommendationController>();
+              rec.recordSearchPlay(track, widget.query);
+              unawaited(rec.playFromSearch(track));
+            },
+          ),
+          if (otherVersions.isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.only(left: 68, bottom: 4),
+              child: Pressable(
+                onTap: () => setState(() => _expanded = !_expanded),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      _expanded
+                          ? 'Hide other versions'
+                          : 'Other versions (${otherVersions.length})',
+                      style: AppText.ui(11, weight: FontWeight.w600, color: p.accent),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      _expanded
+                          ? Icons.keyboard_arrow_up_rounded
+                          : Icons.keyboard_arrow_down_rounded,
+                      size: 14,
+                      color: p.accent,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (_expanded)
+              Padding(
+                padding: const EdgeInsets.only(left: 20),
+                child: Column(
+                  children: [
+                    for (final v in otherVersions)
+                      TrackTile(
+                        track: v,
+                        onTap: () {
+                          final rec = context.read<RecommendationController>();
+                          rec.recordSearchPlay(v, widget.query);
+                          unawaited(rec.playFromSearch(v));
+                        },
+                      ),
+                  ],
+                ),
+              ),
+          ],
+        ],
+      ),
     );
   }
 }
@@ -411,7 +620,10 @@ class _LyricsSearchResults extends StatelessWidget {
   Widget build(BuildContext context) {
     final lyricsRepo = context.read<LyricsRepository>();
     return AsyncView<List<LyricSearchHit>>(
-      load: () => lyricsRepo.search(query),
+      load: () async {
+        final rawHits = await lyricsRepo.search(query);
+        return LyricResolver.rankLyricHits(rawHits, query);
+      },
       builder: (context, hits) {
         if (hits.isEmpty) {
           return MessageView(
@@ -444,29 +656,24 @@ class _LyricHitTile extends StatelessWidget {
 
   Future<void> _play(BuildContext context) async {
     final music = context.read<MusicRepository>();
-    final q = '${hit.title} ${hit.artist}'.trim();
-    final tracks = await music.searchTracks(q, limit: 8);
-    Track? match;
-    for (final t in tracks) {
-      final titleOk =
-          t.title.toLowerCase().contains(hit.title.toLowerCase()) ||
-          hit.title.toLowerCase().contains(t.title.toLowerCase());
-      final artistOk = t.artist.toLowerCase().contains(
-        hit.artist.split(',').first.trim().toLowerCase(),
-      );
-      if (titleOk && artistOk) {
-        match = t;
-        break;
-      }
-    }
-    match ??= tracks.isNotEmpty ? tracks.first : null;
+    final lyrics = context.read<LyricsRepository>();
+
+    final result = await LyricResolver.resolve(
+      query: query,
+      musicRepo: music,
+      lyricsRepo: lyrics,
+      initialHit: hit,
+    );
+    final match = result.track;
+
     if (!context.mounted) return;
     if (match == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Couldn't find a playable stream")),
+        const SnackBar(content: Text("Couldn't find a playable canonical track")),
       );
       return;
     }
+
     final rec = context.read<RecommendationController>();
     rec.recordSearchPlay(match, query);
     // Same as song search: seed + recommended Up Next, not lyric hits.
@@ -597,6 +804,96 @@ class _HighlightedSnippet extends StatelessWidget {
       ),
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
+    );
+  }
+}
+
+class _RecentSearchChips extends StatelessWidget {
+  const _RecentSearchChips({required this.onSelect});
+
+  final ValueChanged<String> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final store = context.watch<SearchHistoryStore?>();
+    final history = store?.history ?? const [];
+    if (history.isEmpty) return const SizedBox.shrink();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 12, 6),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'RECENT SEARCHES',
+                style: AppText.ui(
+                  11,
+                  weight: FontWeight.w700,
+                  color: p.accentText,
+                  letterSpacing: 1.2,
+                ),
+              ),
+              TextButton(
+                onPressed: () => store?.clearAll(),
+                child: Text(
+                  'CLEAR ALL',
+                  style: AppText.ui(11, weight: FontWeight.w700, color: p.accentText),
+                ),
+              ),
+            ],
+          ),
+        ),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Row(
+            children: [
+              for (final query in history)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: p.surface,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: p.border),
+                    ),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(20),
+                      onTap: () => onSelect(query),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.history_rounded, size: 14, color: p.muted),
+                            const SizedBox(width: 6),
+                            Text(
+                              query,
+                              style: AppText.ui(12.5, color: p.fg, weight: FontWeight.w500),
+                            ),
+                            const SizedBox(width: 4),
+                            GestureDetector(
+                              onTap: () => store?.removeSearch(query),
+                              child: Padding(
+                                padding: const EdgeInsets.all(2),
+                                child: Icon(Icons.close_rounded, size: 14, color: p.muted),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+      ],
     );
   }
 }

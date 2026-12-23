@@ -4,10 +4,10 @@ A feature-by-feature comparison covering recommendations, reliability, flexibili
 
 **How to read this document**
 
-- **Melofy** claims come from reading this repository (**v1.3.0+3**, 3rd upload; Phases 1–3 complete per [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md)). File references are included so you can verify them.
+- **Melofy** claims come from reading this repository (**v1.4.0+4**, 4th upload). File references are included so you can verify them. Search ranking, lyric resolve, living radio queue, EQ, and sleep timer landed in 1.4.0; see [`RELEASE_NOTES.md`](RELEASE_NOTES.md) for what is still open.
 - **Spotify / Gaana / YouTube Music** claims come from general public knowledge of those products. They change often, so check the current app before you quote a competitor claim externally.
 - Scores in section 12 are my own judgement, not measured benchmarks.
-- **Roadmap progress:** Phases 1–3 shipped (Settings / reliability, deep lyrics, next-gen on-device recommender). Phases 4–6 are planned next (audio polish, legal catalog fallback + search, adaptive UI).
+- **Roadmap progress:** 1.4.0 ships search/queue work plus EQ, sleep timer, backup, and wide layout. Licensed catalog fallback, typed autocomplete UI, real crossfade, and live FFT remain open.
 
 ---
 
@@ -335,7 +335,7 @@ This remains Melofy's largest structural gap (unofficial single source). Phase 1
 | **Location** | Opt-in, coarse → state name on-device | Varies | Varies | Varies |
 | **What leaves the device** | Search text, song/artist ids, language cookie → catalog. Title + artist → LRCLIB / lyrics.ovh | Everything | Everything | Everything |
 
-**Melofy is the most private of the four.** In-app Privacy Policy (v1.3.0) discloses catalog HTTPS traffic, LRCLIB/ovh lyrics fetches, SharedPreferences library storage, and SQLite lyrics/taste caches. Controls live in **Settings**, not inside the policy body.
+**Melofy is the most private of the four.** In-app Privacy Policy (v1.4.0) discloses catalog HTTPS traffic, LRCLIB/ovh lyrics fetches, SharedPreferences library storage, and SQLite lyrics/taste caches. Controls live in **Settings**, not inside the policy body.
 
 ---
 
@@ -446,6 +446,6 @@ This remains Melofy's largest structural gap (unofficial single source). Phase 1
 | Is it comparable on recommendations? | **Partly — stronger after Phase 3.** Solid single-device re-ranker with quiz, mixes, and explainability. Still cannot match global collaborative / audio models. |
 | Is it reliable? | **Better on-device (Phase 1), still fragile upstream.** One unofficial endpoint. |
 | Is it flexible? | **Yes for developers**; **much better for users** after Settings (Phase 1). No sync yet. |
-| What is it best described as? | A privacy-first, language-aware, design-led music player with a serious on-device recommender (v1.3.0 / Phases 1–3). |
+| What is it best described as? | A privacy-first, language-aware, design-led music player with a serious on-device recommender (v1.4.0). |
 | What would make it a real product? | A **legal content source** (Phase 5), then downloads, backup/export, and Phase 4 audio polish. |
 | Private / portfolio release of Phases 1–3? | **Yes**, as a learning build with the README warning. **Not** for public stores. |

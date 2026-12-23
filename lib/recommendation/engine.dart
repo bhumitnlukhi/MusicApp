@@ -175,6 +175,10 @@ class RecommendationEngine {
         return;
       }
       if (radio && seed != null && songKindsConflict(seed, track)) return;
+      // Originality filter: unless seed itself is an edition/lofi, drop edition candidates in radio
+      if (radio && seed != null && !_hasEditionKeyword(seed.title) && _hasEditionKeyword(track.title)) {
+        return;
+      }
       // Next-up is new songs. Anything already in listening history stays out.
       if (radio && _isRecentHistory(track)) return;
       if (found.values.any(
@@ -638,6 +642,35 @@ class RecommendationEngine {
       .split(' ')
       .map((w) => w.isEmpty ? w : w[0].toUpperCase() + w.substring(1))
       .join(' ');
+
+  static const _editionKeywords = {
+    'remix',
+    'lofi',
+    'slowed',
+    'reverb',
+    'karaoke',
+    'instrumental',
+    'cover',
+    '8d',
+    'female version',
+    'male version',
+    'unplugged',
+    'reprise',
+    'tribute',
+    'acoustic',
+    'speed',
+    'slowed reverb',
+    'bass boosted',
+    'flip',
+  };
+
+  static bool _hasEditionKeyword(String title) {
+    final lower = title.toLowerCase();
+    for (final kw in _editionKeywords) {
+      if (lower.contains(kw)) return true;
+    }
+    return false;
+  }
 }
 
 class _CacheEntry {

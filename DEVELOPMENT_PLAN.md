@@ -293,7 +293,7 @@ Ensure flawless cross-device operation. Build adaptive responsive layouts for ta
 1. ✅ **Phase 1** — Foundation, Settings, stream fallback, theme mode (complete).
 2. ✅ **Phase 2** — Deep lyrics experience (complete; embedded tag reader deferred to Phase 5).
 3. ✅ **Phase 3** — SQLite taste/events, onboarding quiz, dynamic mixes, explainability UI (complete in **1.3.0+3**).
-4. **Next: Phase 4** — Equalizer, sleep timer, crossfade/gapless, real visualizer → target **1.4.0+4**.
+4. **1.4.0+4** — Search ranking / lyric resolve / living radio queue, plus EQ, sleep timer, speed, backup, and wide layout. Crossfade, live FFT, licensed catalog fallback, and typed autocomplete UI remain open. See [`RELEASE_NOTES.md`](RELEASE_NOTES.md).
 
 ### Version series
 
@@ -301,13 +301,14 @@ Ensure flawless cross-device operation. Build adaptive responsive layouts for ta
 |---|---|---|
 | 1st | 1.1.0 | Pre–phase baseline |
 | 2nd | 1.2.0 | Interim |
-| **3rd** | **1.3.0+3** | **Phases 1–3 complete** |
-| Next | 1.4.0+4 | Phase 4 (planned) |
+| 3rd | 1.3.0+3 | Phases 1–3 complete |
+| **4th** | **1.4.0+4** | **Search/queue + audio/layout polish** |
 
 ### Related docs (keep in sync with this plan)
 
-| Doc | Role after Phases 1–3 |
+| Doc | Role after 1.4.0 |
 |---|---|
-| [`RELEASE_NOTES.md`](RELEASE_NOTES.md) | v1.3.0+3 changelog + upload history |
+| [`RELEASE_NOTES.md`](RELEASE_NOTES.md) | v1.4.0+4 changelog + upload history |
 | [`README.md`](README.md) | Product overview, structure, packages, limitations |
-| [`COMPETITIVE_ANALYSIS.md`](COMPETITIVE_ANALYSIS.md) | Competitor scorecard + issue tracker; Phase 1–3 items marked done; Phases 4–6 mapped in §13 |
+| [`SEARCH_QUEUE_PLAN.md`](SEARCH_QUEUE_PLAN.md) | Search and queue design; remaining gaps listed in release notes |
+| [`COMPETITIVE_ANALYSIS.md`](COMPETITIVE_ANALYSIS.md) | Competitor scorecard + issue tracker |

@@ -7,16 +7,20 @@ import 'package:provider/provider.dart';
 
 import 'core/theme/app_theme.dart';
 import 'data/cloud_media_repository.dart';
+import 'data/fallback_media_repository.dart';
 import 'data/lyrics_repository.dart';
 import 'data/music_repository.dart';
+import 'data/search_history_store.dart';
+import 'personalization/personalization_controller.dart';
+import 'recommendation/controller.dart';
 import 'state/accent_controller.dart';
+import 'state/equalizer_controller.dart';
+import 'state/home_controller.dart';
 import 'state/library_controller.dart';
 import 'state/local_audio_controller.dart';
 import 'state/lyrics_controller.dart';
-import 'personalization/personalization_controller.dart';
-import 'recommendation/controller.dart';
-import 'state/home_controller.dart';
 import 'state/player_controller.dart';
+import 'state/sleep_timer_controller.dart';
 import 'state/stream_quality_controller.dart';
 import 'state/theme_mode_controller.dart';
 import 'ui/screens/splash_screen.dart';
@@ -36,6 +40,18 @@ Future<void> main() async {
   final library = await LibraryController.load();
   final themeMode = await ThemeModeController.load();
   final streamQuality = await StreamQualityController.load();
+  final searchHistory = await SearchHistoryStore.load();
+
+  final cloudRepository = CloudMediaRepository(quality: streamQuality);
+  final musicRepository = FallbackMediaRepository(primary: cloudRepository);
+  final playerController = PlayerController(
+    onTrackStarted: library.addRecent,
+    refreshTracks: musicRepository.refreshTracks,
+    streamQuality: streamQuality,
+  );
+  final equalizer = await EqualizerController.load(
+    androidEqualizer: playerController.androidEqualizer,
+  );
 
   runApp(
     MultiProvider(
@@ -43,18 +59,17 @@ Future<void> main() async {
         // Swap CloudMediaRepository for another MusicRepository to change the
         // music source — no UI changes needed.
         ChangeNotifierProvider.value(value: streamQuality),
+        ChangeNotifierProvider.value(value: searchHistory),
         Provider<MusicRepository>(
-          create: (_) => CloudMediaRepository(quality: streamQuality),
+          create: (_) => musicRepository,
         ),
         Provider<LyricsRepository>(create: (_) => LyricsRepository()),
         ChangeNotifierProvider.value(value: library),
         ChangeNotifierProvider.value(value: themeMode),
+        ChangeNotifierProvider.value(value: playerController),
+        ChangeNotifierProvider.value(value: equalizer),
         ChangeNotifierProvider(
-          create: (context) => PlayerController(
-            onTrackStarted: library.addRecent,
-            refreshTracks: context.read<MusicRepository>().refreshTracks,
-            streamQuality: streamQuality,
-          ),
+          create: (_) => SleepTimerController(playerController),
         ),
         ChangeNotifierProvider(
           lazy: false,
