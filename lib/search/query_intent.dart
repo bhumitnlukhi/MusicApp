@@ -1,8 +1,9 @@
+import 'text_match.dart';
+
 enum QueryIntentType {
   empty,
   artist,
   title,
-  titleArtist,
   lyric,
   mood,
   latest,
@@ -15,16 +16,27 @@ class QueryIntent {
     required this.originalQuery,
     required this.cleanedQuery,
     required this.tokens,
+    this.isDescriptive = false,
     this.moodKeyword,
     this.targetLanguage,
   });
 
   final QueryIntentType type;
   final String originalQuery;
+
+  /// The query as [foldText] words, ready to compare with folded titles.
   final String cleanedQuery;
   final Set<String> tokens;
   final String? moodKeyword;
   final String? targetLanguage;
+
+  /// True when the query describes a kind of song instead of naming one.
+  final bool isDescriptive;
+
+  /// Song titles in the catalog use Latin letters, so only these queries can
+  /// be compared with them.
+  bool get isLatin => _latin.hasMatch(cleanedQuery);
+  static final _latin = RegExp(r'^[a-z0-9 ]+$');
 
   static const _moodKeywords = {
     'sad',
@@ -32,6 +44,7 @@ class QueryIntent {
     'party',
     'lofi',
     'bhajan',
+    'bhajans',
     'workout',
     'chill',
     'devotional',
@@ -40,15 +53,39 @@ class QueryIntent {
     'pop',
   };
 
-  static const _latestKeywords = {
-    'latest',
-    'new',
-    '2024',
-    '2025',
-    '2026',
-    'fresh',
-    'recent',
+  static const _latestKeywords = {'latest', 'new', 'fresh', 'recent'};
+
+  /// Words that name a kind of song and are also common in song titles. Alone
+  /// they are read as a title.
+  static const _ambiguousAlone = {'love', 'dance', 'pop', 'party', 'new', 'fresh', 'recent'};
+
+  /// Words around a description that name nothing themselves.
+  static const _fillers = {
+    'song',
+    'songs',
+    'music',
+    'hit',
+    'hits',
+    'gaane',
+    'gane',
+    'gana',
+    'track',
+    'tracks',
+    'playlist',
+    'mix',
+    'top',
+    'best',
+    'old',
+    'trending',
+    'bollywood',
+    'indian',
+    'the',
+    'and',
+    'of',
+    'for',
   };
+
+  static final _year = RegExp(r'^(19|20)\d\d$');
 
   static const _lyricParticles = {
     'hai',
@@ -104,102 +141,54 @@ class QueryIntent {
       );
     }
 
-    final cleaned = raw.toLowerCase();
-    final wordList = cleaned
-        .replaceAll(RegExp(r'[^\w\s]'), ' ')
-        .split(RegExp(r'\s+'))
-        .where((w) => w.isNotEmpty)
-        .toList();
-    final tokenSet = wordList.toSet();
+    final wordList = foldWords(raw);
+    final words = wordList.toSet();
+    final language = words.where(_languageKeywords.contains).firstOrNull;
+    final mood = words.where(_moodKeywords.contains).firstOrNull;
 
-    // Check for target language in query
-    String? languageInQuery;
-    for (final lang in _languageKeywords) {
-      if (tokenSet.contains(lang)) {
-        languageInQuery = lang;
-        break;
-      }
-    }
-
-    // 1. Mood intent check
-    String? matchedMood;
-    for (final mood in _moodKeywords) {
-      if (tokenSet.contains(mood)) {
-        matchedMood = mood;
-        break;
-      }
-    }
-    if (matchedMood != null) {
-      return QueryIntent(
-        type: QueryIntentType.mood,
-        originalQuery: raw,
-        cleanedQuery: cleaned,
-        tokens: tokenSet,
-        moodKeyword: matchedMood,
-        targetLanguage: languageInQuery,
-      );
-    }
-
-    // 2. Latest intent check
-    for (final l in _latestKeywords) {
-      if (tokenSet.contains(l)) {
-        return QueryIntent(
-          type: QueryIntentType.latest,
-          originalQuery: raw,
-          cleanedQuery: cleaned,
-          tokens: tokenSet,
-          targetLanguage: languageInQuery,
-        );
-      }
-    }
-
-    // 3. Artist / titleArtist check
-    if (knownArtists != null && knownArtists.isNotEmpty) {
-      final queryText = cleaned;
-      final isKnownArtist = knownArtists.any(
-        (a) => a.toLowerCase() == queryText,
-      );
-      if (isKnownArtist) {
-        return QueryIntent(
-          type: QueryIntentType.artist,
-          originalQuery: raw,
-          cleanedQuery: cleaned,
-          tokens: tokenSet,
-        );
-      }
-    }
-
-    // 4. Lyric intent check (Spotify rule: 3+ words, or 2+ words with lyric particles)
-    if (wordList.length >= 3) {
-      final particleCount = wordList.where((w) => _lyricParticles.contains(w)).length;
-      if (particleCount >= 1 || wordList.length >= 4) {
-        return QueryIntent(
-          type: QueryIntentType.lyric,
-          originalQuery: raw,
-          cleanedQuery: cleaned,
-          tokens: tokenSet,
-          targetLanguage: languageInQuery,
-        );
-      }
-    }
-
-    // 5. Default: Title or Title+Artist
-    final hasArtistCluster = wordList.length >= 2 &&
-        (tokenSet.contains('arijit') ||
-            tokenSet.contains('pritam') ||
-            tokenSet.contains('shreya') ||
-            tokenSet.contains('jubin') ||
-            tokenSet.contains('mithoon') ||
-            tokenSet.contains('tanishk') ||
-            tokenSet.contains('sanam') ||
-            tokenSet.contains('anirudh'));
-
-    return QueryIntent(
-      type: hasArtistCluster ? QueryIntentType.titleArtist : QueryIntentType.title,
-      originalQuery: raw,
-      cleanedQuery: cleaned,
-      tokens: tokenSet,
-      targetLanguage: languageInQuery,
+    // 1. "sad hindi songs", "latest punjabi hits 2026". Every word must be
+    // part of the description, or "Love Dose" would stop being a song title.
+    final years = words.where(_year.hasMatch).toSet();
+    final latest = words.any(_latestKeywords.contains);
+    final describes = words.every(
+      (w) =>
+          _moodKeywords.contains(w) ||
+          _latestKeywords.contains(w) ||
+          _languageKeywords.contains(w) ||
+          _fillers.contains(w) ||
+          years.contains(w),
     );
+    final ambiguous = words.length == 1 && _ambiguousAlone.contains(words.first);
+    final descriptive =
+        describes && !ambiguous && (words.length > 1 || mood != null);
+
+    QueryIntent of(QueryIntentType type, {String? moodKeyword}) => QueryIntent(
+      type: type,
+      originalQuery: raw,
+      // Nothing but symbols: keep them, there is nothing better to compare.
+      cleanedQuery: wordList.isEmpty ? raw.toLowerCase() : wordList.join(' '),
+      tokens: words,
+      isDescriptive: descriptive,
+      moodKeyword: moodKeyword,
+      targetLanguage: language,
+    );
+
+    if (descriptive) {
+      if (mood != null) return of(QueryIntentType.mood, moodKeyword: mood);
+      if (latest || years.isNotEmpty) return of(QueryIntentType.latest);
+    }
+
+    // 2. A name the caller knows.
+    if ((knownArtists ?? const []).any((a) => closeMatch(a, raw))) {
+      return of(QueryIntentType.artist);
+    }
+
+    // 3. Four words, or three with a common lyric word, read like a line.
+    if (wordList.length >= 4 ||
+        (wordList.length == 3 && wordList.any(_lyricParticles.contains))) {
+      return of(QueryIntentType.lyric);
+    }
+
+    return of(QueryIntentType.title);
   }
 }

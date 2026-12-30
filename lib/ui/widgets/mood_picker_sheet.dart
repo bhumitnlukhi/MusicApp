@@ -1,8 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/theme/app_theme.dart';
-import '../../data/music_repository.dart';
+import '../../recommendation/controller.dart';
 import '../../state/home_controller.dart';
 import '../../state/player_controller.dart';
 import '../widgets/common.dart';
@@ -53,19 +55,28 @@ class _MoodPickerSheetState extends State<MoodPickerSheet> {
       _selectedMood = option.moodKey;
       _loading = true;
     });
-    final repo = context.read<MusicRepository>();
+    final reco = context.read<RecommendationController>();
+    final player = context.read<PlayerController>();
+    final messenger = ScaffoldMessenger.of(context);
     final home = context.read<HomeController>();
     try {
-      final tracks = await repo.moodTracks(
+      final lang = home.activeLanguage;
+      final tracks = await reco.moodMix(
         option.moodKey,
-        languages: home.languages,
-        limit: 25,
+        languages: lang == null ? home.languages : [lang],
       );
       if (!mounted) return;
       if (tracks.isNotEmpty) {
         Navigator.of(context).pop();
-        context.read<PlayerController>().playTracks(tracks, index: 0);
-        showSnack(context, 'Playing ${option.label} Mix (${tracks.length} songs)');
+        unawaited(player.playTracks(tracks, index: 0));
+        messenger
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text('Playing ${option.label} Mix'),
+              duration: const Duration(seconds: 2),
+            ),
+          );
       } else {
         setState(() => _loading = false);
         showSnack(context, 'No ${option.label} tracks found');

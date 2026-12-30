@@ -4,10 +4,13 @@ import 'package:music_app/state/in_app_review_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeInAppReview implements InAppReview {
+  _FakeInAppReview({this.available = true});
+
+  final bool available;
   bool requested = false;
 
   @override
-  Future<bool> isAvailable() async => true;
+  Future<bool> isAvailable() async => available;
 
   @override
   Future<void> requestReview() async {
@@ -58,6 +61,21 @@ void main() {
       expect(fakeReview.requested, isTrue);
       expect(controller.completed, isTrue);
       expect(controller.shouldPrompt, isFalse);
+    });
+
+    test('without the review dialog the store never opens on its own', () async {
+      final fakeReview = _FakeInAppReview(available: false);
+      for (var launch = 1; launch <= 8; launch++) {
+        final controller = InAppReviewController(inAppReview: fakeReview);
+        await controller.start();
+        if (controller.shouldPrompt) await controller.triggerNativeReview();
+      }
+      expect(fakeReview.requested, isFalse);
+
+      final controller = InAppReviewController(inAppReview: fakeReview);
+      await controller.start();
+      await controller.triggerNativeReview(userAsked: true);
+      expect(fakeReview.requested, isTrue);
     });
   });
 }

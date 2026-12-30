@@ -30,6 +30,7 @@ class Ranker {
     bool radio = false,
     bool isNewReleases = false,
     bool isMood = false,
+    Map<String, int> unplayedShows = const {},
   }) {
     final active =
         dynamicWeights ??
@@ -52,7 +53,12 @@ class Ranker {
       if (excludeIds.contains(track.id)) continue;
       if (taste.blockedTrackIds.contains(track.id)) continue;
       final artist = ContentSimilarity.primaryArtist(track);
-      if (taste.blockedArtists.contains(artist)) continue;
+      if (taste.blockedArtists.isNotEmpty &&
+          ContentSimilarity.creditedArtists(
+            track,
+          ).any(taste.blockedArtists.contains)) {
+        continue;
+      }
       if (radio && recent.contains(track.id)) continue;
 
       final parts = <String, double>{
@@ -87,8 +93,10 @@ class Ranker {
           active.language * parts['language']!;
 
       if (isNewReleases) {
-        final year = int.tryParse(track.year ?? '');
-        if (year != null && year >= now.year) {
+        final year = track.releaseYear;
+        if (track.looksReissued) {
+          score *= 0.15;
+        } else if (year != null && year >= now.year) {
           score *= 2.2;
         } else if (year != null && year >= now.year - 1) {
           score *= 1.6;
@@ -101,7 +109,7 @@ class Ranker {
         if (parts['context']! > 0.4) {
           score *= 1.8;
         }
-        if (track.inferredMood.isNotEmpty) {
+        if (track.knownMood != null) {
           score *= 1.4;
         }
       }
@@ -119,6 +127,13 @@ class Ranker {
       // For You only soft-penalizes recent plays. Radio already dropped them.
       if (!radio && recent.contains(track.id)) score *= 0.15;
       if (!radio && taste.likedIds.contains(track.id)) score *= 1.05;
+
+      // Offered on earlier visits and never played: make room for something
+      // else. Each visit costs a little, and it never drops below half.
+      if (!radio) {
+        final ignored = unplayedShows[track.id] ?? 0;
+        score *= math.max(0.5, 1 - 0.12 * ignored);
+      }
 
       // Radio must not reward another release of the seed (or of a seed
       // already in the pool). Title overlap that high is a cover, not a next song.
@@ -142,37 +157,63 @@ class Ranker {
     return diversify(scored, limit: limit);
   }
 
-  /// Caps one artist, drops duplicate recordings, and keeps a discovery slot.
+  /// Caps one artist, drops duplicate recordings, and keeps one artist's songs
+  /// apart while there is anything else to put between them.
   List<RankedTrack> diversify(List<RankedTrack> ranked, {int limit = 24}) {
     final picked = <RankedTrack>[];
     final artistCount = <String, int>{};
+    String? lastArtist;
+    RankedTrack? held;
+
+    void take(RankedTrack item, String artist) {
+      picked.add(item);
+      artistCount[artist] = (artistCount[artist] ?? 0) + 1;
+      lastArtist = artist;
+    }
+
+    bool isDuplicate(RankedTrack item) => picked.any(
+      (p) =>
+          sameWork(p.track, item.track) ||
+          nearDuplicateTitle(p.track, item.track),
+    );
+
     for (final item in ranked) {
       if (picked.length >= limit) break;
-      if (picked.any(
-        (p) =>
-            sameWork(p.track, item.track) ||
-            nearDuplicateTitle(p.track, item.track),
-      )) {
+      final artist = ContentSimilarity.primaryArtist(item.track);
+      // Favourite artists may appear twice, not dominate the list.
+      if ((artistCount[artist] ?? 0) >= 2) continue;
+      if (isDuplicate(item)) continue;
+      if (artist.isNotEmpty && artist == lastArtist) {
+        // The cap is two, so at most one song is ever waiting here.
+        held ??= item;
         continue;
       }
-      final artist = ContentSimilarity.primaryArtist(item.track);
-      final used = artistCount[artist] ?? 0;
-      // Favourite artists may appear twice, not dominate the list.
-      if (used >= 2) continue;
-      picked.add(item);
-      artistCount[artist] = used + 1;
+      take(item, artist);
+      final waiting = held;
+      if (waiting != null && picked.length < limit) {
+        held = null;
+        if (!isDuplicate(waiting)) {
+          take(waiting, ContentSimilarity.primaryArtist(waiting.track));
+        }
+      }
+    }
+    final waiting = held;
+    if (waiting != null && picked.length < limit && !isDuplicate(waiting)) {
+      picked.add(waiting);
     }
     return picked;
   }
 
-  /// Best score any generator gave this song. Station and "more like this"
-  /// scores come from the catalog's own ranking; text search is flat.
+  /// Best score any generator gave this song, plus a little for every other
+  /// generator that agreed. Station and "more like this" scores come from the
+  /// catalog's own ranking; text search is flat.
   static double _relevance(Candidate candidate) {
     var best = 0.0;
     for (final v in candidate.sourceScores.values) {
       if (v > best) best = v;
     }
-    return best.clamp(0.0, 1.0);
+    final agreement = 0.06 * (candidate.sourceScores.length - 1);
+    return (best + agreement).clamp(0.0, 1.0);
   }
 
   /// 1 for the listener's first language, less for later ones, 0 for a
@@ -208,7 +249,7 @@ class Ranker {
   }
 
   static double _freshness(Track track, DateTime now) {
-    final year = int.tryParse(track.year ?? '');
+    final year = track.releaseYear;
     if (year == null) return 0.25;
     final age = (now.year - year).clamp(0, 40);
     if (age == 0) return 1.0;
@@ -239,25 +280,18 @@ class Ranker {
       parts++;
     }
 
-    // Time-of-day mood alignment:
-    final hour = now.hour;
-    final mood = track.inferredMood;
-    if (hour >= 5 && hour < 12) {
-      // Morning: boost energetic, happy, workout, focus
-      if (mood == 'happy' || mood == 'workout' || mood == 'focus') {
-        score += 0.8;
-        parts++;
-      }
-    } else if (hour >= 22 || hour < 5) {
-      // Late night: boost chill, romantic, sleep, relaxed
-      if (mood == 'chill' || mood == 'romantic' || mood == 'sleep') {
-        score += 0.8;
-        parts++;
-      }
-    }
+    final base = parts == 0 ? 0.0 : score / parts;
 
-    if (parts == 0) return 0;
-    return (score / parts).clamp(0.0, 1.0);
+    // Time-of-day mood alignment. Added on top of the average: averaged in, a
+    // fitting mood pulled a perfect language score down instead of up.
+    final hour = now.hour;
+    final mood = track.knownMood;
+    final fits = hour >= 5 && hour < 12
+        ? const {'happy', 'workout', 'focus'}.contains(mood)
+        : (hour >= 22 || hour < 5) &&
+              const {'chill', 'romantic', 'sleep'}.contains(mood);
+    // Scaled so the boost still separates songs whose base is already full.
+    return (base * 0.8 + (fits ? 0.2 : 0.0)).clamp(0.0, 1.0);
   }
 }
 

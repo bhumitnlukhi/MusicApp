@@ -32,7 +32,7 @@ class TasteStore {
   Map<String, Map<String, double>> _memCoOccur = {};
 
   static const _dbName = 'melofy_taste.db';
-  static const _version = 1;
+  static const _version = 2;
   static const softEventCap = 50000;
 
   static const _kLegacyEvents = 'rec_events';
@@ -118,21 +118,31 @@ class TasteStore {
         await db.execute(
           'CREATE INDEX idx_co_a ON track_co_occurrences(track_a)',
         );
-        await db.execute('''
-          CREATE TABLE recommendation_impressions (
-            id TEXT PRIMARY KEY NOT NULL,
-            item_id TEXT NOT NULL,
-            section_id TEXT NOT NULL,
-            at INTEGER NOT NULL,
-            was_played INTEGER NOT NULL DEFAULT 0
-          )
-        ''');
-        await db.execute(
-          'CREATE INDEX idx_impressions_item ON recommendation_impressions(item_id)',
-        );
+        await _createImpressions(db);
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        // The table was added in 1.5.0 without a version bump, so a version 1
+        // file may or may not have it already.
+        if (oldVersion < 2) await _createImpressions(db);
       },
     );
     return _db!;
+  }
+
+  static Future<void> _createImpressions(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS recommendation_impressions (
+        id TEXT PRIMARY KEY NOT NULL,
+        item_id TEXT NOT NULL,
+        section_id TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        was_played INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_impressions_item '
+      'ON recommendation_impressions(item_id)',
+    );
   }
 
   Future<void> insertEvent(RecEvent event) async {
@@ -463,6 +473,7 @@ class TasteStore {
     batch.delete('blocked_artists');
     batch.delete('taste_profile');
     batch.delete('track_co_occurrences');
+    batch.delete('recommendation_impressions');
     await batch.commit(noResult: true);
   }
 

@@ -178,7 +178,7 @@ class _InAppReviewDialogState extends State<InAppReviewDialog> {
                           padding: const EdgeInsets.symmetric(vertical: 14),
                         ),
                         onPressed: () {
-                          controller.triggerNativeReview();
+                          controller.triggerNativeReview(userAsked: true);
                           setState(() => _submitted = true);
                         },
                         child: Text(

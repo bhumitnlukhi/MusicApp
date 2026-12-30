@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -6,7 +8,10 @@ import '../../data/models.dart';
 import '../../data/music_repository.dart';
 import '../../personalization/languages.dart';
 import '../../recommendation/controller.dart';
+import '../../personalization/personalization_controller.dart';
 import '../../recommendation/models.dart';
+import '../../search/text_match.dart';
+import '../../state/library_controller.dart';
 import '../widgets/common.dart';
 import '../widgets/motion.dart';
 import 'home_shell.dart';
@@ -46,6 +51,11 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
   bool _loadingArtists = false;
   bool _searchingArtists = false;
   bool _saving = false;
+  Timer? _searchDebounce;
+
+  /// Newest suggestion load and newest search. Older answers are ignored.
+  int _loadToken = 0;
+  int _searchToken = 0;
   final TextEditingController _searchController = TextEditingController();
 
   @override
@@ -57,18 +67,30 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
       setState(() {
         _languages.addAll(existing.languages);
         _genres.addAll(existing.genres);
+        // A retake starts from the last answers, without photos until the
+        // suggestions load.
+        for (final (i, id) in existing.artistIds.indexed) {
+          if (i >= existing.artistNames.length) break;
+          _artists[id] = ArtistSummary(
+            id: id,
+            name: existing.artistNames[i],
+            imageUrl: '',
+          );
+        }
       });
     });
   }
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _searchController.dispose();
     super.dispose();
   }
 
   Future<void> _loadArtists() async {
     if (_languages.isEmpty) return;
+    final token = ++_loadToken;
     setState(() => _loadingArtists = true);
     final repo = context.read<MusicRepository>();
     final orderedList = <ArtistSummary>[];
@@ -81,17 +103,10 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
       // 1. Fetch top curated artists preserving exact priority list order
       final artistFutures = topArtistNames.map((name) async {
         try {
-          final hits = await repo.searchArtists(name, limit: 3);
-          if (hits.isNotEmpty) {
-            final targetLower = name.toLowerCase().trim();
-            final best = hits.firstWhere(
-              (h) => h.name.toLowerCase().trim() == targetLower || h.name.toLowerCase().trim().contains(targetLower),
-              orElse: () => hits.first,
-            );
-            return best;
-          }
-        } catch (_) {}
-        return null;
+          return artistNamed(name, await repo.searchArtists(name, limit: 5));
+        } catch (_) {
+          return null;
+        }
       });
 
       final results = await Future.wait(artistFutures);
@@ -117,14 +132,28 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
     } catch (e) {
       debugPrint('Taste artist suggestions failed: $e');
     }
-    if (!mounted) return;
+    if (!mounted || token != _loadToken) return;
     setState(() {
       _suggestions = orderedList;
       _loadingArtists = false;
     });
   }
 
+  void _onArtistSearchChanged(String query) {
+    _searchDebounce?.cancel();
+    if (query.trim().isEmpty) {
+      unawaited(_performArtistSearch(''));
+      return;
+    }
+    _searchDebounce = Timer(
+      const Duration(milliseconds: 350),
+      () => unawaited(_performArtistSearch(query)),
+    );
+  }
+
   Future<void> _performArtistSearch(String query) async {
+    if (!mounted) return;
+    final token = ++_searchToken;
     final q = query.trim();
     if (q.isEmpty) {
       setState(() {
@@ -141,15 +170,23 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
     try {
       final repo = context.read<MusicRepository>();
       final hits = await repo.searchArtists(q, limit: 18);
-      if (!mounted) return;
+      if (!mounted || token != _searchToken) return;
       setState(() {
-        _searchResults = hits;
+        // Joint credits are not a person to follow.
+        _searchResults = [
+          for (final a in hits)
+            if (a.id.isNotEmpty && !a.name.contains(RegExp(r'[,|]'))) a,
+        ];
         _searchingArtists = false;
       });
     } catch (e) {
       debugPrint('Artist search error: $e');
-      if (!mounted) return;
-      setState(() => _searchingArtists = false);
+      if (!mounted || token != _searchToken) return;
+      setState(() {
+        _searchResults = const [];
+        _searchingArtists = false;
+      });
+      showSnack(context, "Couldn't search. Check your connection.");
     }
   }
 
@@ -186,9 +223,19 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
       artistNames: [for (final a in _artists.values) a.name],
       genres: _genres.toList(),
     );
-    await context.read<RecommendationController>().completeTasteOnboarding(
-      profile,
-    );
+    final library = context.read<LibraryController>();
+    try {
+      await context.read<RecommendationController>().completeTasteOnboarding(
+        profile,
+      );
+      if (widget.replaceWithHome) await library.completeOnboarding();
+    } catch (e) {
+      debugPrint('Saving the taste quiz failed: $e');
+      if (!mounted) return;
+      setState(() => _saving = false);
+      showSnack(context, "Couldn't save your picks. Try again.");
+      return;
+    }
     if (!mounted) return;
     if (widget.replaceWithHome) {
       Navigator.of(context).pushReplacement(
@@ -209,8 +256,21 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
     }
   }
 
-  void _skip() {
+  void _back() {
+    FocusScope.of(context).unfocus();
+    setState(() => _step--);
+  }
+
+  Future<void> _skip() async {
     if (widget.replaceWithHome) {
+      final library = context.read<LibraryController>();
+      final settings = context.read<PersonalizationController?>();
+      // Languages already picked are worth keeping even without the rest.
+      if (_languages.isNotEmpty) {
+        await settings?.setManualLanguages(_languages.toList());
+      }
+      await library.completeOnboarding();
+      if (!mounted) return;
       Navigator.of(context).pushReplacement(
         MaterialPageRoute<void>(builder: (_) => const HomeShell()),
       );
@@ -224,7 +284,13 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
     final p = context.palette;
     final progress = (_step + 1) / 3;
 
-    return ThemedScreen(
+    // Back goes to the previous step first, with every pick still there.
+    return PopScope(
+      canPop: _step == 0,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && !_saving) _back();
+      },
+      child: ThemedScreen(
       dark: true,
       child: Scaffold(
         body: SafeArea(
@@ -235,7 +301,13 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
                 child: Row(
                   children: [
-                    if (!widget.replaceWithHome)
+                    if (_step > 0)
+                      IconBtn(
+                        Icons.arrow_back_rounded,
+                        tooltip: 'Back',
+                        onTap: _saving ? null : _back,
+                      )
+                    else if (!widget.replaceWithHome)
                       IconBtn(
                         Icons.close_rounded,
                         tooltip: 'Close',
@@ -245,7 +317,7 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
                       child: ScreenLabel('TASTE // PERSONALIZE'),
                     ),
                     TextButton(
-                      onPressed: _skip,
+                      onPressed: _saving ? null : _skip,
                       child: Text(
                         'Skip',
                         style: AppText.ui(13, color: p.muted),
@@ -293,6 +365,11 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
               Expanded(
                 child: AnimatedSwitcher(
                   duration: const Duration(milliseconds: 280),
+                  // Short steps start under the header, not mid-screen.
+                  layoutBuilder: (current, previous) => Stack(
+                    alignment: Alignment.topCenter,
+                    children: [...previous, ?current],
+                  ),
                   child: switch (_step) {
                     0 => _LanguageStep(
                         key: const ValueKey('lang'),
@@ -318,7 +395,8 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
                         suggestions: _suggestions,
                         searchResults: _searchResults,
                         selected: _artists,
-                        onSearchChanged: _performArtistSearch,
+                        onSearchChanged: _onArtistSearchChanged,
+                        onRetry: _loadArtists,
                         onToggle: (artist) {
                           setState(() {
                             if (_artists.containsKey(artist.id)) {
@@ -379,6 +457,7 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
             ],
           ),
         ),
+      ),
       ),
     );
   }
@@ -445,6 +524,7 @@ class _ArtistStep extends StatelessWidget {
     required this.searchResults,
     required this.selected,
     required this.onSearchChanged,
+    required this.onRetry,
     required this.onToggle,
   });
 
@@ -456,6 +536,7 @@ class _ArtistStep extends StatelessWidget {
   final List<ArtistSummary> searchResults;
   final Map<String, ArtistSummary> selected;
   final ValueChanged<String> onSearchChanged;
+  final VoidCallback onRetry;
   final ValueChanged<ArtistSummary> onToggle;
 
   @override
@@ -521,7 +602,9 @@ class _ArtistStep extends StatelessWidget {
                   ),
                 ),
                 child: Text(
-                  '${selected.length} / 5 selected',
+                  selected.length >= 5
+                      ? '${selected.length} selected'
+                      : '${selected.length} of 5 selected',
                   style: AppText.ui(
                     11,
                     weight: FontWeight.w600,
@@ -537,15 +620,23 @@ class _ArtistStep extends StatelessWidget {
           child: loading || searching
               ? const Center(child: CircularProgressIndicator())
               : displayList.isEmpty
-                  ? Center(
-                      child: Text(
-                        searchQuery.isNotEmpty
-                            ? 'No artists found for "$searchQuery"'
-                            : 'Could not load artist suggestions. Try searching above!',
-                        style: AppText.ui(13, color: p.muted),
-                        textAlign: TextAlign.center,
-                      ),
-                    )
+                  ? searchQuery.isNotEmpty
+                        ? Center(
+                            child: Text(
+                              'No artists found for "$searchQuery"',
+                              style: AppText.ui(13, color: p.muted),
+                              textAlign: TextAlign.center,
+                            ),
+                          )
+                        : SingleChildScrollView(
+                            child: MessageView(
+                              icon: Icons.wifi_off_rounded,
+                              title: "Couldn't load artists",
+                              subtitle: 'Check your connection, or skip for now.',
+                              actionLabel: 'Retry',
+                              onAction: onRetry,
+                            ),
+                          )
                   : GridView.builder(
                       padding: const EdgeInsets.symmetric(horizontal: 20),
                       gridDelegate:
@@ -650,7 +741,7 @@ class _GenreStep extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return Padding(
+    return SingleChildScrollView(
       padding: const EdgeInsets.symmetric(horizontal: 20),
       child: Wrap(
         spacing: 10,

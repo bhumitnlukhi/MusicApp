@@ -1,5 +1,9 @@
+import 'dart:math' as math;
+
 import '../data/models.dart';
+import 'canonical_ranker.dart';
 import 'query_intent.dart';
+import 'text_match.dart';
 
 enum TopResultType { track, artist, album }
 
@@ -60,6 +64,10 @@ class SearchAssemblerResult {
 class SearchAssembler {
   SearchAssembler._();
 
+  /// Lays out search results: the best single answer, then the rest.
+  ///
+  /// Shows only what the search returned. An artist or album made up from a
+  /// song's credits has no id of its own and would open the wrong page.
   static SearchAssemblerResult assemble({
     required String query,
     required List<Track> tracks,
@@ -68,98 +76,155 @@ class SearchAssembler {
     List<String>? listenerLanguages,
     List<String>? knownArtists,
   }) {
-    final intent = QueryIntent.classify(
+    final intent = QueryIntent.classify(query, knownArtists: knownArtists);
+    if (!_hasMatch(intent, tracks, artists, albums)) {
+      return const SearchAssemblerResult();
+    }
+
+    final ranked = CanonicalRanker.rankForListener(
+      tracks,
       query,
-      listenerLanguages: listenerLanguages,
-      knownArtists: knownArtists,
+      listenerLanguages ?? const [],
     );
-
-    var effectiveArtists = List<ArtistSummary>.from(artists);
-    if (effectiveArtists.isEmpty && tracks.isNotEmpty) {
-      final seen = <String>{};
-      for (final t in tracks) {
-        if (t.artist.isNotEmpty) {
-          final names = t.artist.split(RegExp(r'[,&/]'));
-          for (final raw in names) {
-            final name = raw.trim();
-            if (name.isNotEmpty && seen.add(name.toLowerCase())) {
-              effectiveArtists.add(
-                ArtistSummary(
-                  id: t.artistId ?? 'art_${name.hashCode}',
-                  name: name,
-                  imageUrl: t.imageUrl,
-                ),
-              );
-            }
-          }
-        }
-      }
-    }
-
-    var effectiveAlbums = List<AlbumSummary>.from(albums);
-    if (effectiveAlbums.isEmpty && tracks.isNotEmpty) {
-      final seen = <String>{};
-      for (final t in tracks) {
-        if (t.album.isNotEmpty) {
-          final key = t.albumId.isNotEmpty ? t.albumId : t.album.toLowerCase();
-          if (seen.add(key)) {
-            effectiveAlbums.add(
-              AlbumSummary(
-                id: t.albumId.isNotEmpty ? t.albumId : 'alb_${t.album.hashCode}',
-                title: t.album,
-                artist: t.artist,
-                year: t.year ?? '2026',
-                imageUrl: t.imageUrl,
-              ),
-            );
-          }
-        }
-      }
-    }
-
-    TopResult? topResult;
-
-    // Pick top result based on intent
-    if (intent.type == QueryIntentType.artist && effectiveArtists.isNotEmpty) {
-      topResult = TopResult.artist(effectiveArtists.first);
-    } else if (tracks.isNotEmpty) {
-      topResult = TopResult.track(tracks.first);
-    } else if (effectiveArtists.isNotEmpty) {
-      topResult = TopResult.artist(effectiveArtists.first);
-    } else if (effectiveAlbums.isNotEmpty) {
-      topResult = TopResult.album(effectiveAlbums.first);
-    }
-
-    // Filter out top result from remaining lists so it's not duplicated
-    final remainingTracks = <Track>[];
-    for (final t in tracks) {
-      if (topResult?.type == TopResultType.track && topResult?.track?.id == t.id) {
-        continue;
-      }
-      remainingTracks.add(t);
-    }
-
-    final remainingArtists = <ArtistSummary>[];
-    for (final a in effectiveArtists) {
-      if (topResult?.type == TopResultType.artist && topResult?.artist?.id == a.id) {
-        continue;
-      }
-      remainingArtists.add(a);
-    }
-
-    final remainingAlbums = <AlbumSummary>[];
-    for (final alb in effectiveAlbums) {
-      if (topResult?.type == TopResultType.album && topResult?.album?.id == alb.id) {
-        continue;
-      }
-      remainingAlbums.add(alb);
-    }
+    final people = _people(intent, ranked, artists);
+    final top = _pickTop(intent, ranked, people, albums);
 
     return SearchAssemblerResult(
-      topResult: topResult,
-      tracks: remainingTracks,
-      artists: remainingArtists,
-      albums: remainingAlbums,
+      topResult: top,
+      tracks: [
+        for (final t in ranked)
+          if (t.id != top?.track?.id) t,
+      ],
+      artists: [
+        for (final a in people)
+          if (!identical(a, top?.artist)) a,
+      ],
+      albums: [
+        for (final a in albums)
+          if (!identical(a, top?.album)) a,
+      ],
     );
+  }
+
+  /// Whether [text] has at least [share] of the query's words, or the query
+  /// itself with the spaces left out.
+  static bool _matches(QueryIntent intent, String text, {double share = 0}) {
+    final words = foldWords(text);
+    final compact = intent.cleanedQuery.replaceAll(' ', '');
+    if (compact.length >= 3 && words.join().contains(compact)) return true;
+    final found = wordCoverage(intent.tokens, words);
+    return found > 0 && found >= share;
+  }
+
+  /// The catalog answers any text, even random letters, with something. When
+  /// nothing it sent has even one word of the query, that is "no results".
+  static bool _hasMatch(
+    QueryIntent intent,
+    List<Track> tracks,
+    List<ArtistSummary> artists,
+    List<AlbumSummary> albums,
+  ) {
+    // Titles are stored in Latin letters, so other scripts cannot be compared.
+    if (intent.isDescriptive || !intent.isLatin) {
+      return true;
+    }
+    return tracks.any(
+          (t) => _matches(intent, '${t.title} ${t.artist} ${t.album}'),
+        ) ||
+        artists.any((a) => _matches(intent, a.name)) ||
+        albums.any((a) => _matches(intent, '${a.title} ${a.artist}'));
+  }
+
+  /// [artists] without joint credits ("Pritam & Arijit Singh" next to "Arijit
+  /// Singh") and without names that match neither the query nor the songs.
+  static List<ArtistSummary> _people(
+    QueryIntent intent,
+    List<Track> tracks,
+    List<ArtistSummary> artists,
+  ) {
+    // Accounts called "Hindi Sad Songs" are not what "sad hindi songs" is for.
+    if (intent.isDescriptive && tracks.isNotEmpty) return const [];
+    final names = {for (final a in artists) foldText(a.name)};
+    final comparable = intent.isLatin;
+    return [
+      for (final a in artists)
+        if (!a.name.contains(_listMark) &&
+            !a.name.split('&').skip(1).any((n) => names.contains(foldText(n))) &&
+            (!comparable ||
+                _matches(intent, a.name, share: 0.5) ||
+                tracks.any((t) => isCredited(t, id: a.id, name: a.name))))
+          a,
+    ];
+  }
+
+  static final _listMark = RegExp(r'[,|]');
+
+  static TopResult? _pickTop(
+    QueryIntent intent,
+    List<Track> tracks,
+    List<ArtistSummary> artists,
+    List<AlbumSummary> albums,
+  ) {
+    final wanted = intent.cleanedQuery;
+    String titleOf(Track t) =>
+        foldText(CanonicalRanker.cleanTrackTitle(t.title));
+
+    final artist = _artistFor(intent, tracks, artists, titleOf);
+    if (artist != null) return TopResult.artist(artist);
+
+    // A film or album by name, unless a song by that name leads.
+    if (tracks.isEmpty || !titleOf(tracks.first).startsWith(wanted)) {
+      for (final album in albums) {
+        if (foldText(album.title) == wanted) return TopResult.album(album);
+      }
+    }
+
+    if (tracks.isNotEmpty) return TopResult.track(tracks.first);
+    if (artists.isNotEmpty) return TopResult.artist(artists.first);
+    if (albums.isNotEmpty) return TopResult.album(albums.first);
+    return null;
+  }
+
+  /// The artist this query names: in full ("arijit singh"), misspelled
+  /// ("arjit sing") or in part ("arijit").
+  ///
+  /// The catalog has empty artist pages for almost any word, so the songs
+  /// decide: they must be mostly by that artist.
+  static ArtistSummary? _artistFor(
+    QueryIntent intent,
+    List<Track> tracks,
+    List<ArtistSummary> artists,
+    String Function(Track) titleOf,
+  ) {
+    if (intent.isDescriptive) return null;
+    final wanted = intent.cleanedQuery;
+    bool named(ArtistSummary a) =>
+        closeMatch(a.name, wanted) ||
+        (wanted.length >= 4 && foldText(a.name).startsWith(wanted));
+
+    final options = artists.where(named).toList();
+    if (options.isEmpty) return null;
+    if (tracks.isEmpty) return options.first;
+
+    final lead = tracks.take(5).toList();
+    int songsBy(ArtistSummary a) =>
+        lead.where((t) => isCredited(t, id: a.id, name: a.name)).length;
+
+    var best = options.first;
+    for (final option in options.skip(1)) {
+      if (songsBy(option) > songsBy(best)) best = option;
+    }
+    if (songsBy(best) * 2 <= lead.length) return null;
+
+    // Cover accounts name themselves after hits ("Shape of You"). The song is
+    // meant when the version by somebody else is the one people play.
+    int plays(Iterable<Track> of) =>
+        of.fold(0, (most, t) => math.max(most, t.playCount ?? 0));
+    final (own, others) = (<Track>[], <Track>[]);
+    for (final t in tracks) {
+      (isCredited(t, id: best.id, name: best.name) ? own : others).add(t);
+    }
+    final song = others.where((t) => titleOf(t) == wanted);
+    return song.isNotEmpty && plays(song) >= plays(own) ? null : best;
   }
 }

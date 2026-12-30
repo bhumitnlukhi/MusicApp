@@ -17,7 +17,8 @@ TasteStore memoryTasteStore() => TasteStore.memory();
 /// SQLite-backed in-memory TasteStore for persistence unit tests.
 Future<TasteStore> inMemoryTasteStore([String? name]) async {
   ensureSqfliteFfi();
-  final path = '${inMemoryDatabasePath}_taste_${name ?? 't'}_${_storeSeq++}';
+  // A plain name: ':' from inMemoryDatabasePath is not allowed on Windows.
+  final path = 'mem_taste_${name ?? 't'}_${_storeSeq++}';
   await deleteDatabase(path);
   final db = await openDatabase(
     path,
@@ -61,6 +62,15 @@ Future<TasteStore> inMemoryTasteStore([String? name]) async {
           track_b TEXT NOT NULL,
           weight REAL NOT NULL,
           PRIMARY KEY (track_a, track_b)
+        )
+      ''');
+      await db.execute('''
+        CREATE TABLE recommendation_impressions (
+          id TEXT PRIMARY KEY NOT NULL,
+          item_id TEXT NOT NULL,
+          section_id TEXT NOT NULL,
+          at INTEGER NOT NULL,
+          was_played INTEGER NOT NULL DEFAULT 0
         )
       ''');
     },

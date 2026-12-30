@@ -41,6 +41,10 @@ class RecEvent {
     this.language,
   });
 
+  /// [source] of events the taste quiz writes. Older versions also logged the
+  /// picked genres as searches, which the listener never typed.
+  static const onboardingSource = 'onboarding';
+
   final String id;
   final RecEventType type;
   final DateTime at;
@@ -135,21 +139,12 @@ class RankedTrack {
   final Set<String> sources;
   final int? chartRank;
 
-  /// Calculated match percentage for display (78% to 99%).
-  int get matchPercentage {
-    final base = (score * 22).clamp(0.0, 20.0);
-    final vector = parts['vector'] ?? 0.5;
-    final val = 75 + base.toInt() + (vector * 4).toInt();
-    return val.clamp(78, 99);
-  }
-
-  /// User-facing explainability reason.
+  /// User-facing explainability reason. Only says what the score really used.
   String get explainabilityTag {
     if (chartRank != null && chartRank! > 0) {
-      return '#$chartRank Chart Hit';
+      return '#$chartRank on the chart';
     }
-    final yearStr = track.year ?? '';
-    final yearInt = int.tryParse(yearStr);
+    final yearInt = track.releaseYear;
     final currentYear = DateTime.now().year;
     if (yearInt != null && yearInt >= currentYear - 1) {
       return '$yearInt Release';
@@ -162,16 +157,18 @@ class RankedTrack {
 
     if (long > 0.4 || sess > 0.4) return 'Top Taste Match';
     if (content > 0.4) return 'Based on recent plays';
-    if (collab > 0.3) return 'Listeners like you love this';
+    // Co-listening is this device's own history. No other listener is involved.
+    if (collab > 0.3) return 'Goes with your plays';
     if (search > 0.3) return 'Matches search history';
-    if (sources.contains('new_release')) return 'New Release';
-    if (sources.contains('radio')) return 'Similar Vibe';
-    if (sources.contains('popular')) return 'Trending Track';
-    final mood = track.inferredMood;
+    if (sources.contains('station') || sources.contains('similar')) {
+      return 'Similar Vibe';
+    }
+    if (sources.contains('trending')) return 'Trending';
+    final mood = track.knownMood ?? '';
     if (mood.isNotEmpty) {
       return '${mood[0].toUpperCase()}${mood.substring(1)} Vibe';
     }
-    return '$matchPercentage% Match';
+    return 'Picked for you';
   }
 }
 

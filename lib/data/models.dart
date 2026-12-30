@@ -67,7 +67,25 @@ class Track {
   /// Alternative recordings/editions of the same work (e.g. covers, remixes, lofi).
   final List<Track> otherVersions;
 
-  String get inferredMood {
+  /// Year the song came out, or null when the catalog's year cannot be it.
+  ///
+  /// Songs repackaged in a compilation carry the compilation's year, which
+  /// turned decade-old hits into "2026 releases". A song this widely played is
+  /// not one or two years old.
+  int? get releaseYear => looksReissued ? null : int.tryParse(year ?? '');
+
+  bool get looksReissued {
+    final stated = int.tryParse(year ?? '');
+    return stated != null &&
+        stated >= DateTime.now().year - 1 &&
+        (playCount ?? 0) > 80000000;
+  }
+
+  /// [knownMood], or 'happy' when nothing says what the mood is.
+  String get inferredMood => knownMood ?? 'happy';
+
+  /// Mood from the tag or the title. Null when neither one says.
+  String? get knownMood {
     final tag = moodTag;
     if (tag != null && tag.isNotEmpty) return tag.toLowerCase();
     final titleLower = title.toLowerCase();
@@ -99,7 +117,7 @@ class Track {
         titleLower.contains('lullaby')) {
       return 'sleep';
     }
-    return 'happy';
+    return null;
   }
 
   Track copyWith({

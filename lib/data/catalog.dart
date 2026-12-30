@@ -363,6 +363,7 @@ class LocalCatalog {
     final s = _secondary(languages);
     final curYear = DateTime.now().year;
     return {
+      'Trending': trending(languages),
       'For You': Mix(
         id: 'for-you-$p',
         title: 'For You',

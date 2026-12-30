@@ -24,10 +24,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_17.toString()
-    }
-
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.bestminders.melofy"
@@ -40,23 +36,19 @@ android {
     }
 
     signingConfigs {
-        create("release") {
-            if (!keystorePropertiesFile.exists()) {
-                throw GradleException(
-                    "Release signing requires android/key.properties. " +
-                        "Copy the upload keystore and key.properties before building a Play bundle.",
-                )
+        if (keystorePropertiesFile.exists()) {
+            create("release") {
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+                storeFile = file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
             }
-            keyAlias = keystoreProperties.getProperty("keyAlias")
-            keyPassword = keystoreProperties.getProperty("keyPassword")
-            storeFile = file(keystoreProperties.getProperty("storeFile"))
-            storePassword = keystoreProperties.getProperty("storePassword")
         }
     }
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = signingConfigs.findByName("release")
             // R8 shrinks and obfuscates Kotlin/Java. Resource shrinking drops unused resources.
             // Play delivers ABI, density, and language splits from the app bundle.
             isMinifyEnabled = true
@@ -70,6 +62,24 @@ android {
             ndk {
                 debugSymbolLevel = "SYMBOL_TABLE"
             }
+        }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
+}
+
+// A release must be signed with the upload key. Debug builds do not need it.
+if (!keystorePropertiesFile.exists()) {
+    gradle.taskGraph.whenReady {
+        if (allTasks.any { it.name == "assembleRelease" || it.name == "bundleRelease" }) {
+            throw GradleException(
+                "Release signing requires android/key.properties. " +
+                    "Copy the upload keystore and key.properties before building a Play bundle.",
+            )
         }
     }
 }

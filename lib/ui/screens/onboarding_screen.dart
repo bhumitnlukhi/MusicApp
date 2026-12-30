@@ -1,10 +1,8 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
 
 import '../../core/theme/app_theme.dart';
-import '../../state/library_controller.dart';
 import '../widgets/common.dart';
 import '../widgets/motion.dart';
 import 'privacy_policy_screen.dart';
@@ -17,10 +15,9 @@ class OnboardingScreen extends StatelessWidget {
   /// Drop your hero photo here (transparent or light background works best).
   static const heroAsset = 'assets/images/onboarding_hero.png';
 
-  Future<void> _start(BuildContext context) async {
-    await context.read<LibraryController>().completeOnboarding();
-    if (!context.mounted) return;
-    // Phase 3: welcome → taste quiz → home.
+  void _start(BuildContext context) {
+    // Welcome → taste quiz → home. The quiz marks onboarding as done, so
+    // closing the app half way brings it back next time.
     Navigator.of(context).pushReplacement(
       PageRouteBuilder<void>(
         transitionDuration: const Duration(milliseconds: 700),

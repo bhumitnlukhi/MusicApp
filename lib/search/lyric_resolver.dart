@@ -99,10 +99,14 @@ class LyricResolver {
       for (final h in topHits) {
         final cleanTitle = CanonicalRanker.cleanTrackTitle(h.title);
         final primaryArtist = h.artist.split(',').first.trim();
-        catalogFutures.add(
-          musicRepo.searchTracks('$cleanTitle $primaryArtist', limit: 6),
-        );
-        catalogFutures.add(musicRepo.searchTracks(cleanTitle, limit: 6));
+        for (final text in ['$cleanTitle $primaryArtist', cleanTitle]) {
+          // One failed lookup must not sink the others.
+          catalogFutures.add(
+            musicRepo
+                .searchTracks(text, limit: 6)
+                .then((t) => t, onError: (Object _) => const <Track>[]),
+          );
+        }
       }
       final results = await catalogFutures.wait;
       for (final list in results) {

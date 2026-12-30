@@ -28,6 +28,7 @@ class RecommendationController extends ChangeNotifier {
     TasteStore? store,
   }) : store = store ?? TasteStore(),
        engine = RecommendationEngine(repository: repository, library: library) {
+    engine.genres = () => _tasteProfile.genres;
     final settings = languageSettings;
     if (settings != null) {
       engine.languages = () => settings.languages;
@@ -132,9 +133,9 @@ class RecommendationController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<List<Track>> forYou({int limit = 24}) async {
+  Future<List<Track>> forYou({int limit = 24, String? language}) async {
     await start();
-    final ranked = await engine.recommend(limit: limit);
+    final ranked = await engine.recommend(limit: limit, language: language);
     _cacheExplanations(ranked);
     _recordShown(ranked);
     return [for (final r in ranked) r.track];
@@ -156,7 +157,14 @@ class RecommendationController extends ChangeNotifier {
     return [for (final r in ranked) r.track];
   }
 
-  Future<List<Track>> radio(Track seed, {int limit = 16}) async {
+  /// Songs that follow on from [seed]. Pass [onScreen] false when they go
+  /// straight into the queue: autoplay reaching a song the listener never saw
+  /// offered is not them choosing it.
+  Future<List<Track>> radio(
+    Track seed, {
+    int limit = 16,
+    bool onScreen = true,
+  }) async {
     await start();
     final ranked = await engine.recommend(
       seed: seed,
@@ -164,15 +172,21 @@ class RecommendationController extends ChangeNotifier {
       radio: true,
     );
     _cacheExplanations(ranked);
-    _recordShown(ranked);
+    if (onScreen) _recordShown(ranked);
     return [for (final r in ranked) r.track];
   }
 
   Future<List<({String id, String title, List<Track> tracks})>>
-  dynamicMixes() async {
+  dynamicMixes({
+    String? language,
+    Iterable<Track> exclude = const [],
+  }) async {
     await start();
     if (!personalization) return const [];
-    final mixes = await engine.dynamicMixes();
+    final mixes = await engine.dynamicMixes(
+      language: language,
+      exclude: exclude,
+    );
     for (final mix in mixes) {
       engine.rememberTracks(mix.tracks);
     }
@@ -184,6 +198,7 @@ class RecommendationController extends ChangeNotifier {
     String selection, {
     String? language,
     int limit = 12,
+    Iterable<Track> exclude = const [],
   }) async {
     await start();
     if (!personalization) return const [];
@@ -191,11 +206,27 @@ class RecommendationController extends ChangeNotifier {
       selection,
       language: language,
       limit: limit,
+      exclude: exclude,
     );
     for (final mix in mixes) {
       engine.rememberTracks(mix.tracks);
     }
     return mixes;
+  }
+
+  /// Songs for a mood, without anything the listener blocked or hid.
+  Future<List<Track>> moodMix(
+    String mood, {
+    required List<String> languages,
+    int limit = 25,
+  }) async {
+    await start();
+    final tracks = await repository.moodTracks(
+      mood,
+      languages: languages,
+      limit: limit + 10,
+    );
+    return engine.allowed(tracks).take(limit).toList();
   }
 
   RankedTrack? explanationFor(String trackId) => _explanations[trackId];
@@ -228,6 +259,7 @@ class RecommendationController extends ChangeNotifier {
       if (e.type != RecEventType.searchPerformed || e.at.isBefore(cutoff)) {
         continue;
       }
+      if (e.source == RecEvent.onboardingSource) continue;
       final q = (e.query ?? '').trim();
       if (q.length < 3 || !seen.add(q.toLowerCase())) continue;
       out.add(q);
@@ -277,7 +309,11 @@ class RecommendationController extends ChangeNotifier {
     try {
       final sess = player.session;
       final seeds = sess?.radioSeeds(seed) ?? [seed];
-      final radioTracks = await radio(seeds.first, limit: math.max(limit + 4, 16));
+      final radioTracks = await radio(
+        seeds.first,
+        limit: math.max(limit + 4, 16),
+        onScreen: false,
+      );
       if (player.current?.id != seed.id) return;
 
       final history = library.recent;
@@ -362,15 +398,18 @@ class RecommendationController extends ChangeNotifier {
       await settings.setManualLanguages(completed.languages);
     }
 
+    // Genres stay on the profile, where the engine reads them. Logged as
+    // searches they became a "Because you searched" row nobody searched for.
     for (final name in completed.artistNames) {
-      _add(RecEventType.tasteSeed, artist: name, source: 'onboarding');
-      _add(RecEventType.artistFollowed, artist: name, source: 'onboarding');
-    }
-    for (final genre in completed.genres) {
       _add(
-        RecEventType.searchPerformed,
-        query: '${completed.languages.firstOrNull ?? ''} $genre'.trim(),
-        source: 'onboarding',
+        RecEventType.tasteSeed,
+        artist: name,
+        source: RecEvent.onboardingSource,
+      );
+      _add(
+        RecEventType.artistFollowed,
+        artist: name,
+        source: RecEvent.onboardingSource,
       );
     }
     engine.clearCache();
@@ -575,23 +614,38 @@ class RecommendationController extends ChangeNotifier {
       if (pos.inSeconds < 30) {
         _earlySkipEvents.add(track);
       }
-      _maybeBlockArtist(track);
+      _maybeEaseOffArtist(track);
     }
   }
 
-  void _maybeBlockArtist(Track track) {
+  /// Four early skips in two weeks, with nothing finished or liked, asks for
+  /// less of an artist for a while. It is not a block: only the listener hides
+  /// an artist, and a run of skips can just be the wrong mood.
+  void _maybeEaseOffArtist(Track track) {
     final artist = ContentSimilarity.primaryArtist(track);
     if (artist.isEmpty) return;
-    final skips = _events.where(
-      (e) =>
-          e.type == RecEventType.trackSkipped &&
-          (e.artist ?? '').split(',').first.trim().toLowerCase() == artist &&
-          (e.positionMs ?? 0) < 30000,
-    );
-    if (skips.length >= 4) {
-      _blockedArtists.add(artist);
-      unawaited(_persistBlocks());
+    final cutoff = DateTime.now().subtract(const Duration(days: 14));
+    var skips = 0;
+    for (final e in _events.reversed) {
+      if (e.at.isBefore(cutoff)) break;
+      if ((e.artist ?? '').split(',').first.trim().toLowerCase() != artist) {
+        continue;
+      }
+      switch (e.type) {
+        case RecEventType.trackCompleted ||
+            RecEventType.trackLiked ||
+            RecEventType.trackSaved ||
+            RecEventType.lessLikeThis:
+          return;
+        case RecEventType.trackSkipped when (e.positionMs ?? 0) < 30000:
+          skips++;
+        default:
+          break;
+      }
     }
+    if (skips < 4) return;
+    _add(RecEventType.lessLikeThis, track: track, source: 'skips');
+    engine.clearCache();
   }
 
   Future<void> _maybeFill() async {
@@ -635,7 +689,8 @@ class RecommendationController extends ChangeNotifier {
 
   void _recordShown(List<RankedTrack> ranked) {
     for (final item in ranked) {
-      _shown.add(item.track.id);
+      // Once per session is enough to learn from, and keeps the log small.
+      if (!_shown.add(item.track.id)) continue;
       _add(
         RecEventType.recommendationShown,
         track: item.track,
@@ -699,6 +754,7 @@ class RecommendationController extends ChangeNotifier {
     if (sessionId.isEmpty ||
         now.difference(_sessionTouched) > const Duration(minutes: 30)) {
       sessionId = now.microsecondsSinceEpoch.toString();
+      _shown.clear();
       _playsInSession = 0;
       engine.continuousPlay = false;
     }

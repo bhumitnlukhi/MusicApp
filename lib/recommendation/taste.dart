@@ -123,6 +123,7 @@ class TasteBuilder {
         }
       }
       if (event.type == RecEventType.searchPerformed &&
+          event.source != RecEvent.onboardingSource &&
           (event.query ?? '').trim().isNotEmpty &&
           inShort) {
         // A query is a weak hint until the user actually plays a result.
@@ -162,8 +163,14 @@ class TasteBuilder {
 
 double artistAffinity(Map<String, double> scores, Track track) {
   if (scores.isEmpty) return 0;
-  final key = ContentSimilarity.primaryArtist(track);
-  final raw = scores[key] ?? 0;
+  // The composer is often credited first ("Pritam, Arijit Singh"), so a liked
+  // singer further down the credits still counts, slightly less.
+  final credited = ContentSimilarity.creditedArtists(track);
+  var raw = 0.0;
+  for (var i = 0; i < credited.length; i++) {
+    final own = (scores[credited[i]] ?? 0) * (i == 0 ? 1 : 0.85);
+    if (own > raw) raw = own;
+  }
   var max = 0.0;
   for (final v in scores.values) {
     if (v > max) max = v;

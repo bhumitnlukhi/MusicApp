@@ -195,5 +195,10 @@ String _sourceLabel(String source) => switch (source) {
       'playlist' => 'Your playlists',
       'cooccur' => 'Co-listening',
       'search' => 'Search',
-      _ => source,
+      'genre' => 'Your genres',
+      'chart' => 'Charts',
+      'new_release' => 'New release',
+      '' => source,
+      // Mood tabs use their own name, such as "chill".
+      _ => source[0].toUpperCase() + source.substring(1),
     };

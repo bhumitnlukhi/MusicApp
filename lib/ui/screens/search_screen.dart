@@ -33,15 +33,41 @@ class _SearchScreenState extends State<SearchScreen> {
   final _controller = TextEditingController();
   Timer? _debounce;
   String _query = '';
+  String _remembered = '';
   int _filter = 0; // 0 All, 1 Songs, 2 Artists, 3 Albums, 4 Lyrics
 
   static const _filters = ['All', 'Songs', 'Artists', 'Albums', 'Lyrics'];
 
   void _onChanged(String text) {
     _debounce?.cancel();
+    if (text.trim().isEmpty) {
+      setState(() => _query = '');
+      return;
+    }
     _debounce = Timer(const Duration(milliseconds: 400), () {
       if (mounted) setState(() => _query = text.trim());
     });
+  }
+
+  /// Shows [text] now. A search still waiting in the debounce is dropped, or
+  /// it would replace this one a moment later.
+  void _show(String text) {
+    _debounce?.cancel();
+    setState(() => _query = text.trim());
+  }
+
+  /// The listener meant this search: they submitted it or opened a result.
+  /// Half-typed text on the way there never counts.
+  void _remember(String query) {
+    if (query.isEmpty || query == _remembered) return;
+    _remembered = query;
+    context.read<RecommendationController>().recordSearch(query);
+    context.read<SearchHistoryStore?>()?.addSearch(query);
+  }
+
+  void _submit(String text) {
+    _show(text);
+    _remember(_query);
   }
 
   @override
@@ -89,7 +115,7 @@ class _SearchScreenState extends State<SearchScreen> {
                           focusNode: widget.focusNode,
                           onChanged: _onChanged,
                           textInputAction: TextInputAction.search,
-                          onSubmitted: (t) => setState(() => _query = t.trim()),
+                          onSubmitted: _submit,
                           style: AppText.ui(14, color: p.fg),
                           decoration: InputDecoration(
                             hintText: _filter == 4
@@ -100,17 +126,20 @@ class _SearchScreenState extends State<SearchScreen> {
                               color: p.muted,
                               size: 20,
                             ),
-                            suffixIcon: _controller.text.isEmpty
-                                ? null
-                                : IconBtn(
-                                    Icons.close_rounded,
-                                    size: 18,
-                                    tooltip: 'Clear',
-                                    onTap: () {
-                                      _controller.clear();
-                                      setState(() => _query = '');
-                                    },
-                                  ),
+                            suffixIcon: ValueListenableBuilder(
+                              valueListenable: _controller,
+                              builder: (context, value, _) => value.text.isEmpty
+                                  ? const SizedBox.shrink()
+                                  : IconBtn(
+                                      Icons.close_rounded,
+                                      size: 18,
+                                      tooltip: 'Clear',
+                                      onTap: () {
+                                        _controller.clear();
+                                        _show('');
+                                      },
+                                    ),
+                            ),
                           ),
                         ),
                       ),
@@ -131,8 +160,7 @@ class _SearchScreenState extends State<SearchScreen> {
                         child: _BrowseContent(
                           onSelectQuery: (q) {
                             _controller.text = q;
-                            setState(() => _query = q);
-                            context.read<SearchHistoryStore?>()?.addSearch(q);
+                            _submit(q);
                           },
                         ),
                       )
@@ -141,6 +169,7 @@ class _SearchScreenState extends State<SearchScreen> {
                         child: _LyricsSearchResults(
                           key: ValueKey('lyrics-$_query'),
                           query: _query,
+                          onOpen: () => _remember(_query),
                         ),
                       )
                     else
@@ -149,6 +178,7 @@ class _SearchScreenState extends State<SearchScreen> {
                           key: ValueKey('$_query-$_filter'),
                           query: _query,
                           filter: _filter,
+                          onOpen: () => _remember(_query),
                         ),
                       ),
                     const SliverToBoxAdapter(child: SizedBox(height: 24)),
@@ -185,6 +215,8 @@ class _BrowseContent extends StatelessWidget {
           onSeeAll: () => context.openMix(trendingMix),
         ),
         AsyncView<List<Track>>(
+          // New languages mean a new mix, not the list already on screen.
+          key: ValueKey(trendingMix.id),
           load: () => repo.mixTracks(trendingMix),
           builder: (context, tracks) {
             final top = tracks.take(5).toList();
@@ -289,9 +321,17 @@ class _GenreTile extends StatelessWidget {
 }
 
 class _SearchResults extends StatelessWidget {
-  const _SearchResults({super.key, required this.query, required this.filter});
+  const _SearchResults({
+    super.key,
+    required this.query,
+    required this.filter,
+    required this.onOpen,
+  });
 
   final String query;
+
+  /// Called when the listener opens any result.
+  final VoidCallback onOpen;
 
   /// 0 All, 1 Songs, 2 Artists, 3 Albums
   final int filter;
@@ -305,33 +345,51 @@ class _SearchResults extends StatelessWidget {
     final wantAlbums = filter == 0 || filter == 3;
 
     return AsyncView<(List<Track>, List<ArtistSummary>, List<AlbumSummary>)>(
-      load: () => (
-        wantSongs
-            ? repo.searchTracks(query, limit: 20)
-            : Future.value(const <Track>[]),
-        wantArtists
-            ? repo.searchArtists(query, limit: 8)
-            : Future.value(const <ArtistSummary>[]),
-        wantAlbums
-            ? repo.searchAlbums(query, limit: 8)
-            : Future.value(const <AlbumSummary>[]),
-      ).wait,
-      builder: (context, results) {
-        final (tracks, artists, albums) = results;
-        context.read<RecommendationController>().recordSearch(query);
-        if (tracks.isEmpty && artists.isEmpty && albums.isEmpty) {
-          return _LyricsSearchResults(
-            key: ValueKey('lyrics-auto-$query'),
-            query: query,
-          );
+      load: () async {
+        Object? failure;
+        // One slow or broken endpoint must not hide what the others found.
+        Future<List<T>> part<T>(bool wanted, Future<List<T>> Function() load) async {
+          if (!wanted) return const [];
+          try {
+            return await load();
+          } catch (e) {
+            failure = e;
+            return const [];
+          }
         }
 
+        final found = await (
+          part(wantSongs, () => repo.searchTracks(query, limit: 20)),
+          part(wantArtists, () => repo.searchArtists(query, limit: 8)),
+          part(wantAlbums, () => repo.searchAlbums(query, limit: 8)),
+        ).wait;
+        final (tracks, artists, albums) = found;
+        if (failure != null &&
+            tracks.isEmpty &&
+            artists.isEmpty &&
+            albums.isEmpty) {
+          throw failure!;
+        }
+        return found;
+      },
+      builder: (context, results) {
+        final (tracks, artists, albums) = results;
         final assembled = SearchAssembler.assemble(
           query: query,
           tracks: tracks,
           artists: artists,
           albums: albums,
+          listenerLanguages: context
+              .read<PersonalizationController?>()
+              ?.languages,
         );
+        if (assembled.topResult == null) {
+          return _LyricsSearchResults(
+            key: ValueKey('lyrics-auto-$query'),
+            query: query,
+            onOpen: onOpen,
+          );
+        }
 
         final topRes = assembled.topResult;
         final remainingTracks = assembled.tracks;
@@ -342,7 +400,7 @@ class _SearchResults extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (topRes != null)
-              _TopResultCard(result: topRes, query: query),
+              _TopResultCard(result: topRes, query: query, onOpen: onOpen),
             if (remainingArtists.isNotEmpty) ...[
               const SectionHeader('Artists'),
               SizedBox(
@@ -354,7 +412,10 @@ class _SearchResults extends StatelessWidget {
                   separatorBuilder: (_, _) => const SizedBox(width: 14),
                   itemBuilder: (_, i) => Entrance(
                     index: i,
-                    child: ArtistCircle(artist: remainingArtists[i]),
+                    child: ArtistCircle(
+                      artist: remainingArtists[i],
+                      onOpen: onOpen,
+                    ),
                   ),
                 ),
               ),
@@ -374,7 +435,10 @@ class _SearchResults extends StatelessWidget {
                     return Entrance(
                       index: i,
                       child: Pressable(
-                        onTap: () => context.openAlbum(album.id),
+                        onTap: () {
+                          onOpen();
+                          context.openAlbum(album.id);
+                        },
                         child: SizedBox(
                           width: 112,
                           child: Column(
@@ -397,7 +461,10 @@ class _SearchResults extends StatelessWidget {
                                 ),
                               ),
                               Text(
-                                '${album.artist} · ${album.year}',
+                                [
+                                  album.artist,
+                                  album.year,
+                                ].where((part) => part.isNotEmpty).join(' · '),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: AppText.ui(10.5, color: p.muted),
@@ -418,6 +485,7 @@ class _SearchResults extends StatelessWidget {
                   track: remainingTracks[i],
                   query: query,
                   index: i,
+                  onOpen: onOpen,
                 ),
             ],
           ],
@@ -428,8 +496,13 @@ class _SearchResults extends StatelessWidget {
 }
 
 class _TopResultCard extends StatelessWidget {
-  const _TopResultCard({required this.result, required this.query});
+  const _TopResultCard({
+    required this.result,
+    required this.query,
+    required this.onOpen,
+  });
 
+  final VoidCallback onOpen;
   final TopResult result;
   final String query;
 
@@ -440,6 +513,7 @@ class _TopResultCard extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
       child: Pressable(
         onTap: () {
+          onOpen();
           if (result.type == TopResultType.track && result.track != null) {
             final rec = context.read<RecommendationController>();
             rec.recordSearchPlay(result.track!, query);
@@ -534,7 +608,10 @@ class _TrackWithVersionsTile extends StatefulWidget {
     required this.track,
     required this.query,
     required this.index,
+    required this.onOpen,
   });
+
+  final VoidCallback onOpen;
 
   final Track track;
   final String query;
@@ -561,6 +638,7 @@ class _TrackWithVersionsTileState extends State<_TrackWithVersionsTile> {
           TrackTile(
             track: track,
             onTap: () {
+              widget.onOpen();
               final rec = context.read<RecommendationController>();
               rec.recordSearchPlay(track, widget.query);
               unawaited(rec.playFromSearch(track));
@@ -601,6 +679,7 @@ class _TrackWithVersionsTileState extends State<_TrackWithVersionsTile> {
                       TrackTile(
                         track: v,
                         onTap: () {
+                          widget.onOpen();
                           final rec = context.read<RecommendationController>();
                           rec.recordSearchPlay(v, widget.query);
                           unawaited(rec.playFromSearch(v));
@@ -617,9 +696,14 @@ class _TrackWithVersionsTileState extends State<_TrackWithVersionsTile> {
 }
 
 class _LyricsSearchResults extends StatelessWidget {
-  const _LyricsSearchResults({super.key, required this.query});
+  const _LyricsSearchResults({
+    super.key,
+    required this.query,
+    required this.onOpen,
+  });
 
   final String query;
+  final VoidCallback onOpen;
 
   @override
   Widget build(BuildContext context) {
@@ -644,7 +728,11 @@ class _LyricsSearchResults extends StatelessWidget {
             for (var i = 0; i < hits.length; i++)
               Entrance(
                 index: i,
-                child: _LyricHitTile(hit: hits[i], query: query),
+                child: _LyricHitTile(
+                  hit: hits[i],
+                  query: query,
+                  onOpen: onOpen,
+                ),
               ),
           ],
         );
@@ -654,22 +742,33 @@ class _LyricsSearchResults extends StatelessWidget {
 }
 
 class _LyricHitTile extends StatelessWidget {
-  const _LyricHitTile({required this.hit, required this.query});
+  const _LyricHitTile({
+    required this.hit,
+    required this.query,
+    required this.onOpen,
+  });
 
+  final VoidCallback onOpen;
   final LyricSearchHit hit;
   final String query;
 
   Future<void> _play(BuildContext context) async {
+    onOpen();
     final music = context.read<MusicRepository>();
     final lyrics = context.read<LyricsRepository>();
 
-    final result = await LyricResolver.resolve(
-      query: query,
-      musicRepo: music,
-      lyricsRepo: lyrics,
-      initialHit: hit,
-    );
-    final match = result.track;
+    Track? match;
+    try {
+      final result = await LyricResolver.resolve(
+        query: query,
+        musicRepo: music,
+        lyricsRepo: lyrics,
+        initialHit: hit,
+      );
+      match = result.track;
+    } catch (e) {
+      debugPrint('Lyric match failed: $e');
+    }
 
     if (!context.mounted) return;
     if (match == null) {

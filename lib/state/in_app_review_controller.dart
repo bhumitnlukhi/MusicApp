@@ -43,7 +43,10 @@ class InAppReviewController extends ChangeNotifier {
   }
 
   /// Triggers the official native Google Play Services / App Store In-App Review dialog.
-  Future<void> triggerNativeReview() async {
+  ///
+  /// Where that dialog does not exist, only a tap by the user ([userAsked])
+  /// may open the store page. On its own the app asks again later.
+  Future<void> triggerNativeReview({bool userAsked = false}) async {
     _shouldPrompt = false;
     _prompted = true;
     await _prefs?.setBool(_kPrompted, true);
@@ -54,11 +57,15 @@ class InAppReviewController extends ChangeNotifier {
         await _inAppReview.requestReview();
         _completed = true;
         await _prefs?.setBool(_kCompleted, true);
-      } else {
+      } else if (userAsked) {
         await _inAppReview.openStoreListing();
+        await completeReview();
+      } else {
+        await remindLater();
       }
     } catch (e) {
       debugPrint('Native InAppReview failed: $e');
+      await remindLater();
     }
   }
 

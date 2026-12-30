@@ -446,13 +446,16 @@ class _AsyncViewState<T> extends State<AsyncView<T>> {
     return FutureBuilder<T>(
       future: _future,
       builder: (context, snap) {
-        if (snap.hasError) {
+        // While a retry runs, the snapshot still carries the old error.
+        if (snap.hasError && snap.connectionState == ConnectionState.done) {
           return MessageView(
             icon: Icons.wifi_off_rounded,
             title: "Couldn't load this",
             subtitle: 'Check your connection and try again.',
             actionLabel: 'Retry',
-            onAction: () => setState(() => _future = widget.load()),
+            onAction: () => setState(() {
+              _future = widget.load();
+            }),
           );
         }
         if (!snap.hasData) return widget.loading ?? const LoadingView();

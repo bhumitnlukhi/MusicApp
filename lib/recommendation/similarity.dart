@@ -15,6 +15,12 @@ class ContentSimilarity {
   static String primaryArtist(Track track) =>
       track.artist.split(',').first.trim().toLowerCase();
 
+  /// Every credited name, lowercase, in credit order.
+  static List<String> creditedArtists(Track track) => [
+    for (final name in track.artist.split(','))
+      if (name.trim().isNotEmpty) name.trim().toLowerCase(),
+  ];
+
   /// 0..1 similarity. Missing fields simply contribute nothing.
   static double between(Track a, Track b) {
     if (a.id.isNotEmpty && a.id == b.id) return 1;
@@ -43,7 +49,7 @@ class ContentSimilarity {
     }
     // Prefer work tokens over raw titles so "Song (Lofi)" does not look like a
     // different song from "Song" when scoring radio candidates.
-    add(0.14, _jaccard(workTokens(a).toSet(), workTokens(b).toSet()));
+    add(0.14, _jaccard(_work(a).tokenSet, _work(b).tokenSet));
     if ((a.language ?? '').isNotEmpty && (b.language ?? '').isNotEmpty) {
       add(
         0.14,
@@ -102,10 +108,8 @@ class ContentSimilarity {
 bool sameRecording(Track a, Track b) {
   if (a.id.isNotEmpty && a.id == b.id) return true;
   if (workKey(a) != workKey(b)) return false;
-  final artistsA = _artistNames(a);
-  final artistsB = _artistNames(b);
-  if (artistsA.isEmpty || artistsB.isEmpty) return false;
-  return artistsA.intersection(artistsB).isNotEmpty;
+  final artistsB = ContentSimilarity.creditedArtists(b);
+  return ContentSimilarity.creditedArtists(a).any(artistsB.contains);
 }
 
 /// The same song even when another singer recorded it.
@@ -116,36 +120,72 @@ bool sameRecording(Track a, Track b) {
 /// "Hanuman Ashtak" is a different work.
 bool sameWork(Track a, Track b) {
   if (a.id.isNotEmpty && a.id == b.id) return true;
-  final ta = workTokens(a);
-  final tb = workTokens(b);
-  if (ta.isEmpty || tb.isEmpty) return false;
-  if (_join(ta) == _join(tb)) return true;
-  final ca = _compact(ta);
-  final cb = _compact(tb);
-  if (ca.isEmpty || cb.isEmpty) return false;
-  if (ca == cb) return true;
-  if (_sameFormAndSubject(ta, tb)) return true;
-  return _editionVariant(ca, cb);
+  final wa = _work(a);
+  final wb = _work(b);
+  if (wa.compact.isEmpty || wb.compact.isEmpty) return false;
+  if (wa.compact == wb.compact) return true;
+  if (_sameFormAndSubject(wa, wb)) return true;
+  return _editionVariant(wa.compact, wb.compact);
 }
 
 /// True when titles are almost the same work even if [sameWork] is unsure.
 /// Used to keep near-copies out of radio ranking as a soft penalty.
 bool nearDuplicateTitle(Track a, Track b) {
   if (sameWork(a, b)) return true;
-  final ta = workTokens(a).toSet();
-  final tb = workTokens(b).toSet();
+  final ta = _work(a).tokenSet;
+  final tb = _work(b).tokenSet;
   if (ta.isEmpty || tb.isEmpty) return false;
-  final inter = ta.intersection(tb).length;
-  final union = ta.union(tb).length;
-  if (union == 0) return false;
-  return inter / union >= 0.85;
+  // Sets this different in size can never reach the threshold.
+  final small = ta.length < tb.length ? ta : tb;
+  final large = ta.length < tb.length ? tb : ta;
+  if (small.length / large.length < 0.85) return false;
+  var inter = 0;
+  for (final token in small) {
+    if (large.contains(token)) inter++;
+  }
+  return inter / (ta.length + tb.length - inter) >= 0.85;
 }
 
+/// Everything duplicate detection needs from one title, worked out once.
+///
+/// Dedupe compares every candidate with every other one, so parsing the title
+/// inside the comparison made a few hundred songs take seconds on the UI
+/// thread. Entries live only as long as their [Track].
+class _Work {
+  _Work(Track track) : tokens = _parseWorkTokens(track) {
+    tokenSet = tokens.toSet();
+    joined = tokens.join(' ');
+    compact = tokens.join();
+    forms = tokens.where(_forms.contains).toSet();
+    subject = forms.isEmpty
+        ? compact
+        : tokens.where((t) => !_forms.contains(t)).join();
+  }
+
+  final List<String> tokens;
+  late final Set<String> tokenSet;
+  late final String joined;
+  late final String compact;
+  late final Set<String> forms;
+  late final String subject;
+}
+
+final _works = Expando<_Work>('track work');
+
+_Work _work(Track track) => _works[track] ??= _Work(track);
+
 /// Title tokens with packaging and credited artist names removed.
-List<String> workTokens(Track track) {
+List<String> workTokens(Track track) => List.of(_work(track).tokens);
+
+final _brackets = RegExp(r'\(.*?\)|\[.*?\]');
+final _afterBar = RegExp(r'\s+[|\u2022]\s*.+$');
+final _creditClause = RegExp(r'\s+\b(by|from|feat\.?|ft\.?|with)\b\s+.+$');
+final _trailingPart = RegExp(r'^(.+?)\s+[-–—]\s+(.+)$');
+
+List<String> _parseWorkTokens(Track track) {
   var t = track.title.toLowerCase();
-  t = t.replaceAll(RegExp(r'\(.*?\)|\[.*?\]'), ' ');
-  t = t.replaceAll(RegExp(r'\s+[|\u2022]\s*.+$'), ' ');
+  t = t.replaceAll(_brackets, ' ');
+  t = t.replaceAll(_afterBar, ' ');
   t = _stripCreditClause(t);
   t = _stripTrailingArtist(t, track);
   t = t.replaceAll(_editionWords, ' ');
@@ -157,7 +197,7 @@ List<String> workTokens(Track track) {
 }
 
 /// Space-joined [workTokens], for maps and logs.
-String workKey(Track track) => _join(workTokens(track));
+String workKey(Track track) => _work(track).joined;
 
 /// Mood of a song, read from its title and album. Unknown means the title
 /// does not say — most film songs — and those can follow anything except a
@@ -239,16 +279,10 @@ List<String> siblingQueries(Track seed) {
   return out;
 }
 
-Set<String> _artistNames(Track track) => {
-  for (final name in track.artist.split(','))
-    if (name.trim().isNotEmpty) name.trim().toLowerCase(),
-};
-
 String _stripCreditClause(String title) {
   var t = title;
-  final credit = RegExp(r'\s+\b(by|from|feat\.?|ft\.?|with)\b\s+.+$');
-  if (credit.hasMatch(t)) {
-    final left = t.replaceFirst(credit, '').trim();
+  if (_creditClause.hasMatch(t)) {
+    final left = t.replaceFirst(_creditClause, '').trim();
     if (ContentSimilarity.tokens(left).length >= 2) t = left;
   }
   return t;
@@ -256,7 +290,7 @@ String _stripCreditClause(String title) {
 
 /// "Title - Artist" / "Title – Artist" when the right side is the credited artist.
 String _stripTrailingArtist(String title, Track track) {
-  final match = RegExp(r'^(.+?)\s+[-–—]\s+(.+)$').firstMatch(title);
+  final match = _trailingPart.firstMatch(title);
   if (match == null) return title;
   final left = match.group(1)!.trim();
   final right = match.group(2)!.trim();
@@ -270,19 +304,10 @@ String _stripTrailingArtist(String title, Track track) {
   return title;
 }
 
-bool _sameFormAndSubject(List<String> a, List<String> b) {
-  final formsA = a.where(_forms.contains).toSet();
-  final formsB = b.where(_forms.contains).toSet();
-  final shared = formsA.intersection(formsB);
-  if (shared.isEmpty) return false;
-  final subA = _compact(a.where((t) => !_forms.contains(t)));
-  final subB = _compact(b.where((t) => !_forms.contains(t)));
-  return subA.length >= 3 && subA == subB;
-}
-
-String _join(Iterable<String> tokens) => tokens.join(' ');
-
-String _compact(Iterable<String> tokens) => tokens.join();
+bool _sameFormAndSubject(_Work a, _Work b) =>
+    a.subject.length >= 3 &&
+    a.subject == b.subject &&
+    a.forms.any(b.forms.contains);
 
 const _honorifics = {'shri', 'sri', 'shree', 'the'};
 

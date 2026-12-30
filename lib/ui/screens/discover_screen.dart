@@ -59,6 +59,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     final playing = context.select<PlayerController, bool>((c) => c.isPlaying);
     final greeting = context.select<HomeController, String>((h) => h.greeting);
     final activeSel = context.select<HomeController, String>((h) => h.activeSelection);
+    // The tab's list is rebuilt for a new language and on pull to refresh.
+    final activeLang = context.select<HomeController, String?>((h) => h.activeLanguage);
+    final version = context.select<HomeController, int>((h) => h.contentVersion);
     final isOverview = activeSel == 'All' || activeSel == 'Overview' || activeSel.isEmpty;
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -129,17 +132,10 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                         child: isOverview
                             ? const _AllContent(key: ValueKey('all'))
                             : _FilteredTracks(
-                                key: ValueKey(activeSel),
-                                mix: context
-                                        .read<HomeController>()
-                                        .filters[activeSel] ??
-                                    Catalog.discoverFilters[activeSel] ??
-                                    Mix(
-                                      id: 'filter_$activeSel',
-                                      title: activeSel,
-                                      subtitle: 'Curated $activeSel songs',
-                                      queries: [activeSel],
-                                    ),
+                                key: ValueKey(
+                                  '$activeSel|$activeLang|$version',
+                                ),
+                                selection: activeSel,
                               ),
                       ),
                     ),
@@ -657,14 +653,11 @@ class _ArtistsSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final artists = context.select<HomeController, List<ArtistSummary>>((h) => h.artists);
-    return Column(
+    return const Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const SectionHeader('Artists For You'),
-        artists.isEmpty
-            ? const _PopularArtists()
-            : _ArtistRow(artists: artists),
+        SectionHeader('Artists For You'),
+        _PopularArtists(),
       ],
     );
   }
@@ -1250,7 +1243,16 @@ class _MixCoverState extends State<MixCover> {
 
   void _checkCache() {
     if (!MixCover._coverCache.containsKey(widget.mix.id)) {
-      _tracks = context.read<MusicRepository>().mixTracks(widget.mix);
+      final id = widget.mix.id;
+      // Cached from the request itself. A builder can still be showing the
+      // previous mix's songs when this one's id is already in place.
+      _tracks = context.read<MusicRepository>().mixTracks(widget.mix).then((
+        tracks,
+      ) {
+        final url = tracks.firstOrNull?.imageUrl ?? '';
+        if (url.isNotEmpty) MixCover._coverCache[id] = url;
+        return tracks;
+      });
     }
   }
 
@@ -1277,10 +1279,9 @@ class _MixCoverState extends State<MixCover> {
     return FutureBuilder<List<Track>>(
       future: _tracks,
       builder: (context, snap) {
-        final url = snap.data?.firstOrNull?.imageUrl;
-        if (url != null && url.isNotEmpty) {
-          MixCover._coverCache[widget.mix.id] = url;
-        }
+        final url = snap.connectionState == ConnectionState.done
+            ? snap.data?.firstOrNull?.imageUrl
+            : null;
         return Artwork(
           url: url ?? '',
           size: widget.size,
@@ -1389,27 +1390,16 @@ class _PopularArtists extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final repo = context.read<MusicRepository>();
-    final pers = context.watch<PersonalizationController?>();
-    final reco = context.watch<RecommendationController?>();
-    final langs = pers?.languages ?? const [];
-
-    final userArtists = [
-      for (final a in reco?.topArtists(limit: 6) ?? const [])
-        if (a.artist.isNotEmpty) a.artist
-    ];
-    final langArtists = LocalCatalog.popularArtists(langs);
-
-    final seen = <String>{};
-    final artistNames = <String>[];
-    for (final name in [...userArtists, ...langArtists]) {
-      if (seen.add(name.toLowerCase())) artistNames.add(name);
-      if (artistNames.length >= 8) break;
-    }
+    final names = context.select<HomeController, List<String>>(
+      (h) => h.artistNames,
+    );
 
     return AsyncView<List<ArtistSummary>>(
+      // New names need a new request, not the row already on screen.
+      key: ValueKey(names.join('|')),
       load: () async {
         final found = await Future.wait(
-          artistNames.map((name) async {
+          names.map((name) async {
             try {
               return await repo.findArtist(name);
             } catch (_) {
@@ -1417,31 +1407,31 @@ class _PopularArtists extends StatelessWidget {
             }
           }),
         );
-        return found.whereType<ArtistSummary>().toList();
+        final seen = <String>{};
+        return [
+          for (final artist in found.whereType<ArtistSummary>())
+            if (artist.id.isNotEmpty && seen.add(artist.id)) artist,
+        ];
       },
       loading: const LoadingView(height: ArtistCircle.rowHeight),
-      builder: (context, artists) {
-        if (artists.isEmpty) return const SizedBox.shrink();
-        return SizedBox(
-          height: ArtistCircle.rowHeight,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            itemCount: artists.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 14),
-            itemBuilder: (context, i) => ArtistCircle(artist: artists[i]),
-          ),
-        );
-      },
+      builder: (context, artists) => _ArtistRow(artists: artists),
     );
   }
 }
 
 /// Round artist photo inside a ring in the song's colors.
 class ArtistCircle extends StatelessWidget {
-  const ArtistCircle({super.key, required this.artist, this.size = 64});
+  const ArtistCircle({
+    super.key,
+    required this.artist,
+    this.size = 64,
+    this.onOpen,
+  });
 
   final ArtistSummary artist;
+
+  /// Called just before the artist page opens.
+  final VoidCallback? onOpen;
   final double size;
 
   static const rowHeight = 112.0;
@@ -1450,7 +1440,10 @@ class ArtistCircle extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     return Pressable(
-      onTap: () => context.openArtist(artist.id),
+      onTap: () {
+        onOpen?.call();
+        context.openArtist(artist.id);
+      },
       scale: 0.9,
       child: SizedBox(
         width: size + 12,
@@ -1494,59 +1487,54 @@ class ArtistCircle extends StatelessWidget {
 }
 
 /// Track list for a Discover filter chip.
-class _FilteredTracks extends StatefulWidget {
-  const _FilteredTracks({super.key, required this.mix});
+class _FilteredTracks extends StatelessWidget {
+  const _FilteredTracks({super.key, required this.selection});
 
-  final Mix mix;
+  final String selection;
 
-  @override
-  State<_FilteredTracks> createState() => _FilteredTracksState();
-}
-
-class _FilteredTracksState extends State<_FilteredTracks> {
-  late Future<List<Track>> _tracksFuture;
-
-  @override
-  void initState() {
-    super.initState();
-    _tracksFuture = _loadTracks();
-  }
-
-  @override
-  void didUpdateWidget(_FilteredTracks old) {
-    super.didUpdateWidget(old);
-    if (old.mix.id != widget.mix.id || old.mix.title != widget.mix.title) {
-      _tracksFuture = _loadTracks();
-    }
-  }
-
-  Future<List<Track>> _loadTracks() async {
+  /// The recommender knows every tab by name. Plain mix searches are only for
+  /// when it has nothing.
+  Future<List<Track>> _load(BuildContext context, {required bool charts}) async {
     final repo = context.read<MusicRepository>();
     final reco = context.read<RecommendationController>();
-    final mix = widget.mix;
-    final isCharts = mix.id.contains('chart') || mix.title.toLowerCase().contains('chart');
-
-    if (mix.id == 'for-you' || isCharts) {
-      try {
-        final tracks = await reco.forSelection(mix.title, limit: isCharts ? 50 : 24);
-        if (tracks.isNotEmpty) return tracks;
-      } catch (_) {
-        // Fall back to the existing mix if recommendations fail.
-      }
+    final home = context.read<HomeController>();
+    final mix =
+        home.filters[selection] ??
+        Mix(
+          id: 'filter_$selection',
+          title: selection,
+          queries: ['${home.languages.firstOrNull ?? ''} $selection'.trim()],
+        );
+    try {
+      final tracks = await reco.forSelection(
+        selection,
+        language: home.activeLanguage,
+        limit: charts ? 50 : 30,
+      );
+      if (tracks.isNotEmpty) return tracks;
+    } catch (e) {
+      debugPrint('$selection tab failed, using its mix: $e');
     }
-    return repo.mixTracks(mix);
+    return reco.engine.allowed(await repo.mixTracks(mix));
   }
 
   @override
   Widget build(BuildContext context) {
     final reco = context.watch<RecommendationController>();
-    final isCharts = widget.mix.id.contains('chart') || widget.mix.title.toLowerCase().contains('chart');
+    final isCharts = selection.toLowerCase().contains('chart');
 
     return AsyncView<List<Track>>(
-      load: () => _tracksFuture,
+      load: () => _load(context, charts: isCharts),
       builder: (context, tracks) {
         final player = context.read<PlayerController>();
         final p = context.palette;
+        if (tracks.isEmpty) {
+          return MessageView(
+            icon: Icons.music_off_rounded,
+            title: 'Nothing here yet',
+            subtitle: 'Try another language or pull down to refresh.',
+          );
+        }
         return Column(
           children: [
             if (isCharts)
@@ -1573,12 +1561,12 @@ class _FilteredTracksState extends State<_FilteredTracks> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'Global & Regional Live Top 50',
+                              'Top Charts',
                               style: AppText.ui(14, weight: FontWeight.w700, color: p.fg),
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              'Real-time rank updates • Powered by user interest',
+                              'From the catalog charts in your languages',
                               style: AppText.ui(11, color: p.muted),
                             ),
                           ],
@@ -1594,7 +1582,7 @@ class _FilteredTracksState extends State<_FilteredTracks> {
                 children: [
                   Expanded(
                     child: Text(
-                      '${tracks.length} songs • ${widget.mix.title}',
+                      '${tracks.length} songs • $selection',
                       style: AppText.ui(12, color: context.palette.muted, weight: FontWeight.w600),
                     ),
                   ),
@@ -1616,7 +1604,7 @@ class _FilteredTracksState extends State<_FilteredTracks> {
               TrackTile(
                 number: isCharts ? (i + 1).toString().padLeft(2, '0') : null,
                 track: tracks[i],
-                tag: reco.explanationFor(tracks[i].id)?.explainabilityTag ?? (isCharts ? '#${i + 1} Chart' : null),
+                tag: reco.explanationFor(tracks[i].id)?.explainabilityTag,
                 onTap: () => player.playTracks(tracks, index: i),
               ),
           ],
