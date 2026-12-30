@@ -49,6 +49,7 @@ class RecommendationEngine {
   List<String> Function() languages = () => const [];
 
   final _cache = <String, _CacheEntry>{};
+  final _selectionCache = <String, _CacheEntry>{};
   HomeFeed? _feed;
   String _feedKey = '';
   static const _cacheFor = Duration(minutes: 10);
@@ -66,9 +67,17 @@ class RecommendationEngine {
     sequential.rebuild(events);
   }
 
+  static const _maxKnownTracks = 2000;
+
   void rememberTracks(Iterable<Track> tracks) {
     for (final track in tracks) {
-      if (track.id.isNotEmpty) knownTracks[track.id] = track;
+      if (track.id.isNotEmpty) {
+        knownTracks.remove(track.id);
+        knownTracks[track.id] = track;
+      }
+    }
+    while (knownTracks.length > _maxKnownTracks) {
+      knownTracks.remove(knownTracks.keys.first);
     }
   }
 
@@ -326,6 +335,7 @@ class RecommendationEngine {
 
   void clearCache() {
     _cache.clear();
+    _selectionCache.clear();
     _feed = null;
   }
 
@@ -374,6 +384,313 @@ class RecommendationEngine {
         ),
       ),
     ].where((m) => m.tracks.length >= 4).toList();
+  }
+
+  /// Returns ranked recommendation candidate tracks specifically tuned for a
+  /// given tab filter or sub-vibe selection (e.g. 'For You', 'Chill', 'Focus',
+  /// 'Workout', 'Romance', 'Party', 'New Releases', 'Charts').
+  Future<List<RankedTrack>> recommendForSelection(
+    String selection, {
+    String? language,
+    int limit = 24,
+  }) async {
+    final sel = selection.trim().toLowerCase();
+    if (sel == 'for you' || sel == 'all' || sel == 'overview') {
+      return recommend(language: language, limit: limit);
+    }
+
+    final cacheKey = '${sel}_${language ?? "all"}_$limit';
+    final cached = _selectionCache[cacheKey];
+    if (cached != null && DateTime.now().difference(cached.at) < _cacheFor) {
+      return cached.tracks;
+    }
+
+    final langs = <String>[
+      if (language != null && language.isNotEmpty) language.toLowerCase(),
+      for (final l in languages())
+        if (l != language?.toLowerCase()) l,
+    ];
+    final primaryLang = langs.firstOrNull ?? 'hindi';
+
+    List<String> queries;
+    final isNewReleases = sel.contains('new') || sel.contains('release');
+    final isMood = sel == 'mood' || sel.contains('mood');
+    final isCharts = sel.contains('chart') || sel.contains('hit');
+    final isInstaReels = sel.contains('insta') || sel.contains('reel') || sel.contains('viral');
+    final isTrending = sel.contains('trend');
+
+    if (isTrending) {
+      final curYear = DateTime.now().year;
+      queries = [
+        'latest $primaryLang songs $curYear',
+        'trending now $primaryLang $curYear',
+        'viral trending songs $curYear',
+        'top trending hits $curYear',
+        for (final l in langs.skip(1).take(2)) ...[
+          'trending $l songs $curYear',
+          'latest $l hits $curYear',
+        ],
+      ];
+    } else if (isInstaReels) {
+      final curYear = DateTime.now().year;
+      queries = [
+        'instagram trending songs $curYear',
+        'insta reels viral hits $curYear',
+        'trending reels songs $primaryLang $curYear',
+        'viral reels music $curYear',
+        'top instagram reels audio $curYear',
+        for (final l in langs.skip(1).take(2)) ...[
+          'trending reels $l $curYear',
+          'insta reels $l hits',
+        ],
+      ];
+    } else if (isMood) {
+      queries = [
+        '$primaryLang chill songs',
+        '$primaryLang romantic hits',
+        '$primaryLang happy feel good songs',
+        '$primaryLang workout party hits',
+        'lofi focus study beats',
+        for (final l in langs.skip(1).take(2)) ...[
+          '$l chill unplugged',
+          '$l romantic love songs',
+        ],
+      ];
+    } else if (sel.contains('chill') || sel.contains('relax')) {
+      queries = [
+        '$primaryLang chill songs',
+        '$primaryLang acoustic unplugged',
+        'lofi chill beats',
+        'weekend chill vibes',
+      ];
+    } else if (sel.contains('focus') || sel.contains('study')) {
+      queries = [
+        'lofi study beats',
+        'ambient focus music',
+        'instrumental chill',
+        'focus deep work',
+      ];
+    } else if (sel.contains('workout') || sel.contains('energy')) {
+      queries = [
+        '$primaryLang workout songs',
+        'high energy gym beats',
+        'party motivation anthems',
+        'dance cardio hits',
+      ];
+    } else if (sel.contains('romance') || sel.contains('love')) {
+      queries = [
+        '$primaryLang romantic hits',
+        '$primaryLang love songs',
+        'acoustic love ballads',
+        'heart touching romance',
+      ];
+    } else if (sel.contains('party') || sel.contains('dance')) {
+      queries = [
+        '$primaryLang party hits',
+        'club dance beats',
+        'bhangra pop party',
+        'top dance tracks',
+      ];
+    } else if (isNewReleases) {
+      final curYear = DateTime.now().year;
+      queries = [
+        'latest $primaryLang songs $curYear',
+        'new releases $curYear $primaryLang',
+        'latest $primaryLang singles $curYear',
+        for (final l in langs.skip(1).take(2)) ...[
+          'latest $l songs $curYear',
+          'new releases $curYear $l',
+        ],
+        'top new releases 2025',
+        'fresh hits 2025',
+      ];
+    } else if (isCharts) {
+      final curYear = DateTime.now().year;
+      queries = [
+        'spotify top 50 global $curYear',
+        'billboard hot 100 $curYear',
+        'top 50 $primaryLang hits $curYear',
+        '$primaryLang top charts $curYear',
+        'viral hits $curYear global',
+        for (final l in langs.skip(1).take(2)) ...[
+          'top 50 $l hits $curYear',
+          'spotify top 50 $l',
+        ],
+      ];
+    } else {
+      queries = ['$primaryLang $selection', selection];
+    }
+
+    final profile = snapshot();
+    final found = <String, Candidate>{};
+
+    void consider(Track track, String source, double score) {
+      if (track.id.isEmpty || track.streamUrl.isEmpty) return;
+      if (found.values.any((c) => sameWork(c.track, track) || nearDuplicateTitle(c.track, track))) {
+        return;
+      }
+      final existing = found[track.id];
+      if (existing == null) {
+        found[track.id] = Candidate(
+          track: track,
+          sources: {source},
+          sourceScores: {source: score},
+        );
+      } else {
+        existing.add(source, score);
+      }
+    }
+
+    if (isNewReleases) {
+      try {
+        final feed = await homeFeed(langs);
+        for (final track in feed.tracks) {
+          consider(track, 'new_release', 0.85);
+        }
+      } catch (_) {}
+    } else if (isCharts) {
+      try {
+        final feed = await homeFeed(langs);
+        for (final track in feed.tracks) {
+          consider(track, 'chart', 0.88);
+        }
+        final playlistDetails = await Future.wait(
+          feed.charts.take(5).map((p) async {
+            try {
+              return await repository.catalogPlaylist(p.id, languages: langs);
+            } catch (_) {
+              return null;
+            }
+          }),
+        );
+        for (final details in playlistDetails) {
+          if (details == null) continue;
+          for (final track in details.tracks) {
+            consider(track, 'chart', 0.95);
+          }
+        }
+      } catch (_) {}
+    }
+
+    final pages = await Future.wait(
+      queries.map((q) => _safe(() => repository.searchTracks(q, limit: 14))),
+    );
+    for (var i = 0; i < pages.length; i++) {
+      for (final track in pages[i]) {
+        consider(track, isNewReleases ? 'new_release' : sel, 0.5 + (0.5 * (1.0 - i / pages.length)));
+      }
+    }
+
+    for (final track in library.liked) {
+      final mood = track.inferredMood.toLowerCase();
+      if (mood.contains(sel) || (sel.contains('chill') && (mood == 'chill' || mood == 'sleep'))) {
+        consider(track, 'library', 0.6);
+      }
+    }
+
+    final seeds = library.recent.take(6).toList();
+    final ranked = ranker.rank(
+      candidates: found.values.toList(),
+      taste: profile,
+      seeds: seeds,
+      collaborative: collaborative,
+      sequential: sequential,
+      now: DateTime.now(),
+      limit: limit,
+      languagePrefs: languagePrefs(langs),
+      excludeIds: blockedTracks,
+      lessLikeArtists: lessLikeArtists(),
+      isNewReleases: isNewReleases,
+      isMood: isMood,
+    );
+
+    List<RankedTrack> result = ranked;
+    if (isCharts) {
+      final withRanks = <RankedTrack>[];
+      for (var i = 0; i < ranked.length; i++) {
+        final r = ranked[i];
+        withRanks.add(
+          RankedTrack(
+            track: r.track,
+            score: r.score,
+            parts: r.parts,
+            sources: r.sources,
+            chartRank: i + 1,
+          ),
+        );
+      }
+      result = withRanks;
+    }
+
+    _selectionCache[cacheKey] = _CacheEntry(DateTime.now(), result);
+    if (_selectionCache.length > 20) {
+      _selectionCache.remove(_selectionCache.keys.first);
+    }
+
+    rememberTracks([for (final r in result) r.track]);
+    return result;
+  }
+
+  /// Generates dynamic playlists and mixes for the chosen tab or vibe selection.
+  Future<List<({String id, String title, List<Track> tracks})>> dynamicMixesForSelection(
+    String selection, {
+    String? language,
+    int limit = 12,
+  }) async {
+    final sel = selection.trim().toLowerCase();
+    if (sel == 'for you' || sel == 'all' || sel == 'overview') {
+      return dynamicMixes(limit: limit);
+    }
+
+    final pool = await recommendForSelection(selection, language: language, limit: limit * 2);
+    if (pool.isEmpty) return dynamicMixes(limit: limit);
+
+    if (sel == 'mood') {
+      final chill = pool.where((r) => r.track.inferredMood == 'chill' || r.track.inferredMood == 'sleep').map((r) => r.track).toList();
+      final romantic = pool.where((r) => r.track.inferredMood == 'romantic').map((r) => r.track).toList();
+      final happy = pool.where((r) => r.track.inferredMood == 'happy' || r.track.inferredMood == 'workout').map((r) => r.track).toList();
+      final focus = pool.where((r) => r.track.inferredMood == 'focus').map((r) => r.track).toList();
+
+      final result = <({String id, String title, List<Track> tracks})>[];
+      if (chill.length >= 3) {
+        result.add((id: 'mix_mood_chill', title: 'Chill & Relax', tracks: chill.take(limit).toList()));
+      }
+      if (romantic.length >= 3) {
+        result.add((id: 'mix_mood_romantic', title: 'Romantic Melodies', tracks: romantic.take(limit).toList()));
+      }
+      if (happy.length >= 3) {
+        result.add((id: 'mix_mood_happy', title: 'Feel Good & Energy', tracks: happy.take(limit).toList()));
+      }
+      if (focus.length >= 3) {
+        result.add((id: 'mix_mood_focus', title: 'Lo-Fi Focus', tracks: focus.take(limit).toList()));
+      }
+      if (result.isNotEmpty) return result;
+    }
+
+    final half = (pool.length / 2).floor();
+    final mainMix = pool.take(half).map((r) => r.track).toList();
+    final altMix = pool.skip(half).take(half).map((r) => r.track).toList();
+
+    final titlePrefix = selection.isEmpty
+        ? 'Curated'
+        : '${selection[0].toUpperCase()}${selection.substring(1)}';
+
+    final result = <({String id, String title, List<Track> tracks})>[];
+    if (mainMix.length >= 3) {
+      result.add((
+        id: 'mix_${sel}_1',
+        title: '$titlePrefix Essentials',
+        tracks: mainMix,
+      ));
+    }
+    if (altMix.length >= 3) {
+      result.add((
+        id: 'mix_${sel}_2',
+        title: '$titlePrefix Radio & Deep Cuts',
+        tracks: altMix,
+      ));
+    }
+    return result;
   }
 
   void _coOccurrenceCandidates({

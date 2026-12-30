@@ -79,6 +79,17 @@ class PersonalizationController extends ChangeNotifier {
   /// Ordered shortlist used for the catalog home, radio, and ranking.
   List<String> get languages => resolveLanguages(signals);
 
+  /// Current time-of-day listening context: morning, afternoon, evening, late_night.
+  String get timeOfDayContext {
+    final hour = DateTime.now().hour;
+    if (hour >= 5 && hour < 12) return 'morning';
+    if (hour >= 12 && hour < 17) return 'afternoon';
+    if (hour >= 17 && hour < 22) return 'evening';
+    return 'late_night';
+  }
+
+  int get currentHourSlot => DateTime.now().hour;
+
   /// Short human description for settings, e.g. "Gujarat · Gujarati, Hindi".
   String get summary {
     final names = languages.map(MusicLanguages.label).join(', ');

@@ -49,6 +49,12 @@ class TasteStore {
     _db = await openDatabase(
       path,
       version: _version,
+      onConfigure: (db) async {
+        try {
+          await db.rawQuery('PRAGMA journal_mode = WAL');
+          await db.rawQuery('PRAGMA synchronous = NORMAL');
+        } catch (_) {}
+      },
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE listening_events (
@@ -111,6 +117,18 @@ class TasteStore {
         ''');
         await db.execute(
           'CREATE INDEX idx_co_a ON track_co_occurrences(track_a)',
+        );
+        await db.execute('''
+          CREATE TABLE recommendation_impressions (
+            id TEXT PRIMARY KEY NOT NULL,
+            item_id TEXT NOT NULL,
+            section_id TEXT NOT NULL,
+            at INTEGER NOT NULL,
+            was_played INTEGER NOT NULL DEFAULT 0
+          )
+        ''');
+        await db.execute(
+          'CREATE INDEX idx_impressions_item ON recommendation_impressions(item_id)',
         );
       },
     );
@@ -386,6 +404,47 @@ class TasteStore {
       out.putIfAbsent(b, () => {})[a] = w;
     }
     return out;
+  }
+
+  Future<void> recordImpression(
+    String itemId,
+    String sectionId, {
+    bool wasPlayed = false,
+  }) async {
+    if (itemId.isEmpty) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final id = '$itemId:$sectionId:$now';
+    if (_memory) return;
+    try {
+      final db = await _database;
+      await db.insert(
+        'recommendation_impressions',
+        {
+          'id': id,
+          'item_id': itemId,
+          'section_id': sectionId,
+          'at': now,
+          'was_played': wasPlayed ? 1 : 0,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    } catch (_) {}
+  }
+
+  Future<Set<String>> loadRecentImpressionIds({int limit = 200}) async {
+    if (_memory) return const {};
+    try {
+      final db = await _database;
+      final rows = await db.query(
+        'recommendation_impressions',
+        columns: ['item_id'],
+        orderBy: 'at DESC',
+        limit: limit,
+      );
+      return {for (final row in rows) row['item_id'] as String};
+    } catch (_) {
+      return const {};
+    }
   }
 
   Future<void> clearAll() async {

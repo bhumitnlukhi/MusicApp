@@ -28,6 +28,8 @@ class Ranker {
     Set<String> lessLikeArtists = const {},
     bool continuousPlay = false,
     bool radio = false,
+    bool isNewReleases = false,
+    bool isMood = false,
   }) {
     final active =
         dynamicWeights ??
@@ -37,8 +39,6 @@ class Ranker {
           continuousPlay: continuousPlay,
           radio: radio,
         );
-    // Radio follows the current seed. History co-listening would otherwise
-    // promote songs already in the recent list into Next.
     final seedIds = radio
         ? {for (final s in seeds) s.id}
         : {...taste.likedIds, ...taste.recentIds.take(8)};
@@ -53,12 +53,12 @@ class Ranker {
       if (taste.blockedTrackIds.contains(track.id)) continue;
       final artist = ContentSimilarity.primaryArtist(track);
       if (taste.blockedArtists.contains(artist)) continue;
-      // Queue recommendation never re-queues listening history.
       if (radio && recent.contains(track.id)) continue;
 
       final parts = <String, double>{
         'longTerm': artistAffinity(taste.longArtists, track),
         'session': artistAffinity(taste.sessionArtists, track),
+        'vector': taste.tasteVectorMatch(track),
         'content': ContentSimilarity.against(track, seeds),
         'collaborative': collaborative.score(track.id, seedIds),
         'search': radio ? 0.0 : _searchScore(track, taste.searchQueries),
@@ -75,15 +75,36 @@ class Ranker {
       var score =
           active.longTerm * parts['longTerm']! +
           active.session * parts['session']! +
+          0.10 * parts['vector']! +
           active.content * parts['content']! +
           active.collaborative * parts['collaborative']! +
           active.search * parts['search']! +
           active.discovery * parts['discovery']! +
-          active.freshness * parts['freshness']! +
-          active.context * parts['context']! +
+          (isNewReleases ? 0.45 : active.freshness) * parts['freshness']! +
+          (isMood ? 0.35 : active.context) * parts['context']! +
           active.sequential * parts['sequential']! +
           active.relevance * parts['relevance']! +
           active.language * parts['language']!;
+
+      if (isNewReleases) {
+        final year = int.tryParse(track.year ?? '');
+        if (year != null && year >= now.year) {
+          score *= 2.2;
+        } else if (year != null && year >= now.year - 1) {
+          score *= 1.6;
+        } else if (year != null && year < now.year - 2) {
+          score *= 0.15;
+        }
+      }
+
+      if (isMood) {
+        if (parts['context']! > 0.4) {
+          score *= 1.8;
+        }
+        if (track.inferredMood.isNotEmpty) {
+          score *= 1.4;
+        }
+      }
 
       // A song in a language the listener does not use is a poor next song
       // however similar it looks. It stays possible, just well behind.
@@ -188,9 +209,12 @@ class Ranker {
 
   static double _freshness(Track track, DateTime now) {
     final year = int.tryParse(track.year ?? '');
-    if (year == null) return 0.3;
+    if (year == null) return 0.25;
     final age = (now.year - year).clamp(0, 40);
-    return (1 - age / 40).clamp(0.0, 1.0);
+    if (age == 0) return 1.0;
+    if (age == 1) return 0.85;
+    if (age == 2) return 0.60;
+    return (1 - age / 40).clamp(0.0, 0.35);
   }
 
   static double _context(Track track, TasteSnapshot taste, DateTime now) {
@@ -214,6 +238,24 @@ class Ranker {
       score += max <= 0 ? 0 : here / max;
       parts++;
     }
+
+    // Time-of-day mood alignment:
+    final hour = now.hour;
+    final mood = track.inferredMood;
+    if (hour >= 5 && hour < 12) {
+      // Morning: boost energetic, happy, workout, focus
+      if (mood == 'happy' || mood == 'workout' || mood == 'focus') {
+        score += 0.8;
+        parts++;
+      }
+    } else if (hour >= 22 || hour < 5) {
+      // Late night: boost chill, romantic, sleep, relaxed
+      if (mood == 'chill' || mood == 'romantic' || mood == 'sleep') {
+        score += 0.8;
+        parts++;
+      }
+    }
+
     if (parts == 0) return 0;
     return (score / parts).clamp(0.0, 1.0);
   }

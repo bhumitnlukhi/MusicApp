@@ -140,6 +140,22 @@ class RecommendationController extends ChangeNotifier {
     return [for (final r in ranked) r.track];
   }
 
+  Future<List<Track>> forSelection(
+    String selection, {
+    String? language,
+    int limit = 24,
+  }) async {
+    await start();
+    final ranked = await engine.recommendForSelection(
+      selection,
+      language: language,
+      limit: limit,
+    );
+    _cacheExplanations(ranked);
+    _recordShown(ranked);
+    return [for (final r in ranked) r.track];
+  }
+
   Future<List<Track>> radio(Track seed, {int limit = 16}) async {
     await start();
     final ranked = await engine.recommend(
@@ -157,6 +173,25 @@ class RecommendationController extends ChangeNotifier {
     await start();
     if (!personalization) return const [];
     final mixes = await engine.dynamicMixes();
+    for (final mix in mixes) {
+      engine.rememberTracks(mix.tracks);
+    }
+    return mixes;
+  }
+
+  Future<List<({String id, String title, List<Track> tracks})>>
+  dynamicMixesForSelection(
+    String selection, {
+    String? language,
+    int limit = 12,
+  }) async {
+    await start();
+    if (!personalization) return const [];
+    final mixes = await engine.dynamicMixesForSelection(
+      selection,
+      language: language,
+      limit: limit,
+    );
     for (final mix in mixes) {
       engine.rememberTracks(mix.tracks);
     }
@@ -356,6 +391,20 @@ class RecommendationController extends ChangeNotifier {
     tasteBannerDismissed = true;
     await _prefs?.setBool(_kTasteBannerDismissed, true);
     notifyListeners();
+  }
+
+  void recordImpression(String itemId, String sectionId, {bool wasPlayed = false}) {
+    if (itemId.isEmpty) return;
+    unawaited(store.recordImpression(itemId, sectionId, wasPlayed: wasPlayed));
+  }
+
+  void recordImpressions(List<Track> tracks, String sectionId) {
+    if (tracks.isEmpty) return;
+    for (final t in tracks) {
+      if (t.id.isNotEmpty) {
+        unawaited(store.recordImpression(t.id, sectionId));
+      }
+    }
   }
 
   bool get showTasteBanner =>

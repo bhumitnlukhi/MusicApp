@@ -325,6 +325,138 @@ class CloudMediaRepository implements MusicRepository {
     return _stationSongs(created['stationid'], limit);
   }
 
+  static const _moodMultiQueries = <String, List<String>>{
+    'focus': [
+      'lofi hip hop study beats',
+      'ambient instrumental focus',
+      'peaceful piano study',
+      'deep focus lofi',
+    ],
+    'chill': [
+      'chill acoustic unplugged',
+      'lofi chill beats',
+      'soft acoustic pop',
+      'peaceful unplugged songs',
+    ],
+    'workout': [
+      'high energy gym workout',
+      'edm workout motivation',
+      'bhangra gym workout',
+      'fast cardio dance hits',
+    ],
+    'romantic': [
+      'romantic love acoustic',
+      'soft love ballads',
+      'heart touching romantic songs',
+      'romantic unplugged',
+    ],
+    'party': [
+      'dance party club hits',
+      'bhangra party anthems',
+      'edm festival party hits',
+    ],
+    'happy': [
+      'upbeat feel good happy songs',
+      'positive vibe hits',
+      'cheerful morning songs',
+    ],
+    'sleep': [
+      'deep sleep ambient rain',
+      'peaceful bedtime piano',
+      'soft lullaby instrumental',
+    ],
+    'travel': [
+      'highway roadtrip hits',
+      'driving acoustic songs',
+      'breeze travel songs',
+    ],
+    'relaxed': [
+      'soft relaxing acoustic',
+      'meditation calm music',
+      'peaceful piano melodies',
+    ],
+    'energetic': [
+      'upbeat motivational gym hits',
+      'high energy pop anthems',
+      'dance party motivation',
+    ],
+  };
+
+  @override
+  Future<List<Track>> moodTracks(
+    String mood, {
+    List<String>? languages,
+    int limit = 20,
+  }) async {
+    final m = mood.trim().toLowerCase();
+    if (m.isEmpty) return const [];
+    final langPrefix = (languages != null && languages.isNotEmpty)
+        ? '${languages.first} '
+        : '';
+
+    final queryList = _moodMultiQueries[m] ?? ['$m songs', '$m music'];
+    final targetedQueries = [
+      for (final q in queryList)
+        (langPrefix.isNotEmpty && !q.contains('lofi') && !q.contains('ambient'))
+            ? '$langPrefix$q'
+            : q,
+    ];
+
+    final pages = await Future.wait(
+      targetedQueries.map((q) async {
+        try {
+          return await searchTracks(q, limit: 12);
+        } catch (_) {
+          return const <Track>[];
+        }
+      }),
+    );
+
+    final (energy, valence, bpm) = switch (m) {
+      'workout' || 'party' || 'energetic' => (0.85, 0.80, 130),
+      'chill' || 'relaxed' || 'sleep' => (0.30, 0.40, 75),
+      'romantic' => (0.50, 0.70, 90),
+      'focus' => (0.25, 0.50, 80),
+      'happy' => (0.75, 0.85, 115),
+      _ => (0.50, 0.50, 100),
+    };
+
+    final seen = <String>{};
+    final filtered = <Track>[];
+
+    for (final page in pages) {
+      for (final t in page) {
+        if (t.id.isEmpty) continue;
+        final key = '${t.title.toLowerCase()}|${t.artist.split(',').first.toLowerCase()}';
+        if (!seen.add(key)) continue;
+
+        if (m == 'focus') {
+          final titleLower = t.title.toLowerCase();
+          // Filter out pop songs whose title is just "Focus" or loud pop dance tracks
+          if (titleLower == 'focus' || titleLower == 'in focus' || (t.energy != null && t.energy! > 0.70)) {
+            continue;
+          }
+        } else if (m == 'sleep' || m == 'relaxed') {
+          if (t.energy != null && t.energy! > 0.50) continue;
+        }
+
+        filtered.add(
+          t.copyWith(
+            moodTag: m,
+            energy: t.energy ?? energy,
+            valence: t.valence ?? valence,
+            bpm: t.bpm ?? bpm,
+          ),
+        );
+
+        if (filtered.length >= limit) break;
+      }
+      if (filtered.length >= limit) break;
+    }
+
+    return filtered;
+  }
+
   Future<List<Track>> _stationSongs(Object? stationId, int limit) async {
     final id = stationId?.toString() ?? '';
     if (id.isEmpty) return const [];
@@ -373,6 +505,56 @@ class CloudMediaRepository implements MusicRepository {
     );
   }
 
+  Future<List<Track>> _fetchSongsByIds(List<String> ids) async {
+    if (ids.isEmpty) return const [];
+    try {
+      final res = await _request(
+        call: 'song.getDetails',
+        isAPIv4: true,
+        queryParameters: {'pids': ids.join(',')},
+      );
+      final tracks = <Track>[];
+      for (final json in _songMaps(res)) {
+        final track = json.containsKey('more_info')
+            ? _mapTrackFromMoreInfo(json)
+            : _mapTrack(json);
+        if (track != null && track.id.isNotEmpty) tracks.add(track);
+      }
+      return tracks;
+    } catch (e) {
+      debugPrint('Failed to fetch songs by IDs: $e');
+      return const [];
+    }
+  }
+
+  static String _cleanSearchQuery(String query) {
+    var cleaned = query
+        .replaceAll(RegExp(r'[\(\)\[\]\{\}\-_+=!@#$%^&*~`|\\:;"<>,.?/]+'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    const noise = [
+      'official video',
+      'lyric video',
+      'full song',
+      'video song',
+      'audio song',
+      'hd video',
+      'hd audio',
+      'official',
+      'video',
+      'audio',
+      'song',
+      'mp3',
+    ];
+    var lower = cleaned.toLowerCase();
+    for (final n in noise) {
+      if (lower.contains(n)) {
+        lower = lower.replaceAll(n, ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+      }
+    }
+    return lower;
+  }
+
   @override
   Future<SearchSuggestions> searchSuggest(String query) =>
       _cached('suggest:$query', () async {
@@ -388,13 +570,28 @@ class CloudMediaRepository implements MusicRepository {
         List<AlbumSummary> albums = const [];
         List<String> topQueries = const [];
 
+        final songIdsToHydrate = <String>[];
         if (res['songs'] is Map && res['songs']['data'] is List) {
           final list = res['songs']['data'] as List;
-          songs = list
-              .whereType<Map<String, dynamic>>()
-              .map((item) => item.containsKey('more_info') ? _mapTrackFromMoreInfo(item) : _mapTrack(item))
-              .whereType<Track>()
-              .toList();
+          final mappedSongs = <Track>[];
+          for (final item in list.whereType<Map<String, dynamic>>()) {
+            final track = item.containsKey('more_info')
+                ? _mapTrackFromMoreInfo(item)
+                : _mapTrack(item);
+            if (track != null) {
+              mappedSongs.add(track);
+            } else if (item['id'] != null) {
+              final idStr = item['id'].toString();
+              if (idStr.isNotEmpty) songIdsToHydrate.add(idStr);
+            }
+          }
+          songs = mappedSongs;
+        }
+
+        if (songIdsToHydrate.isNotEmpty) {
+          final hydrated = await _fetchSongsByIds(songIdsToHydrate.take(10).toList());
+          final seenIds = {for (final s in songs) s.id};
+          songs = [...songs, for (final h in hydrated) if (seenIds.add(h.id)) h];
         }
 
         if (res['artists'] is Map && res['artists']['data'] is List) {
@@ -402,6 +599,7 @@ class CloudMediaRepository implements MusicRepository {
           artists = list
               .whereType<Map<String, dynamic>>()
               .map(_mapArtistSummary)
+              .where((a) => a.name.isNotEmpty)
               .toList();
         }
 
@@ -410,6 +608,7 @@ class CloudMediaRepository implements MusicRepository {
           albums = list
               .whereType<Map<String, dynamic>>()
               .map(_mapAlbumSummary)
+              .where((alb) => alb.title.isNotEmpty)
               .toList();
         }
 
@@ -433,66 +632,225 @@ class CloudMediaRepository implements MusicRepository {
   @override
   Future<List<Track>> searchTracks(String query, {int limit = 20}) =>
       _cached('tracks:$query:$limit', () async {
-        final res = await _request(
-          call: 'search.getResults',
-          queryParameters: {
-            'q': query,
-            'p': 1,
-            'n': limit,
-            'sort': 'popularity',
-            'category': 'best',
-          },
-        );
-        final results = res['results'];
-        if (results is! List) return [];
-        final tracks = results
-            .whereType<Map<String, dynamic>>()
-            .map(_mapTrack)
-            .whereType<Track>()
-            .toList();
-        return _sortAndRankTracks(tracks, query);
+        final q = query.trim();
+        if (q.isEmpty) return const [];
+
+        List<Track> tracks = const [];
+        try {
+          final res = await _request(
+            call: 'search.getResults',
+            queryParameters: {
+              'q': q,
+              'p': 1,
+              'n': limit,
+              'sort': 'popularity',
+              'category': 'best',
+            },
+          );
+          final results = res['results'];
+          if (results is List) {
+            tracks = results
+                .whereType<Map<String, dynamic>>()
+                .map(_mapTrack)
+                .whereType<Track>()
+                .toList();
+          }
+        } catch (e) {
+          debugPrint('Primary search.getResults failed ($q): $e');
+        }
+
+        if (tracks.length < 5) {
+          final seenIds = {for (final t in tracks) t.id};
+          final merged = <Track>[...tracks];
+
+          try {
+            final suggestions = await searchSuggest(q);
+            for (final s in suggestions.songs) {
+              if (seenIds.add(s.id)) merged.add(s);
+            }
+          } catch (_) {}
+
+          final cleaned = _cleanSearchQuery(q);
+          if (cleaned.isNotEmpty &&
+              cleaned.toLowerCase() != q.toLowerCase() &&
+              merged.length < limit) {
+            try {
+              final res2 = await _request(
+                call: 'search.getResults',
+                queryParameters: {
+                  'q': cleaned,
+                  'p': 1,
+                  'n': limit,
+                  'sort': 'popularity',
+                  'category': 'best',
+                },
+              );
+              final results2 = res2['results'];
+              if (results2 is List) {
+                for (final item in results2.whereType<Map<String, dynamic>>()) {
+                  final t = _mapTrack(item);
+                  if (t != null && seenIds.add(t.id)) merged.add(t);
+                }
+              }
+            } catch (_) {}
+          }
+          tracks = merged;
+        }
+
+        return _sortAndRankTracks(tracks, q);
       });
 
   @override
   Future<List<ArtistSummary>> searchArtists(String query, {int limit = 10}) =>
       _cached('artists:$query:$limit', () async {
-        final res = await _request(
-          call: 'search.getArtistResults',
-          queryParameters: {
-            'q': query,
-            'p': 0,
-            'n': limit,
-            'sort': 'popularity',
-            'category': 'best',
-          },
-        );
-        final results = res['results'];
-        if (results is! List) return [];
-        return results
-            .whereType<Map<String, dynamic>>()
-            .map(_mapArtistSummary)
-            .toList();
+        final q = query.trim();
+        if (q.isEmpty) return const [];
+
+        List<ArtistSummary> artists = const [];
+        try {
+          final res = await _request(
+            call: 'search.getArtistResults',
+            queryParameters: {
+              'q': q,
+              'p': 0,
+              'n': limit,
+              'sort': 'popularity',
+              'category': 'best',
+            },
+          );
+          final results = res['results'];
+          if (results is List) {
+            artists = results
+                .whereType<Map<String, dynamic>>()
+                .map(_mapArtistSummary)
+                .where((a) => a.name.isNotEmpty)
+                .toList();
+          }
+        } catch (e) {
+          debugPrint('Primary search.getArtistResults failed ($q): $e');
+        }
+
+        if (artists.length < 3) {
+          final seen = {
+            for (final a in artists)
+              a.id.isNotEmpty ? a.id : a.name.toLowerCase()
+          };
+          final merged = <ArtistSummary>[...artists];
+
+          try {
+            final suggestions = await searchSuggest(q);
+            for (final a in suggestions.artists) {
+              final key = a.id.isNotEmpty ? a.id : a.name.toLowerCase();
+              if (a.name.isNotEmpty && seen.add(key)) merged.add(a);
+            }
+          } catch (_) {}
+
+          final cleaned = _cleanSearchQuery(q);
+          if (cleaned.isNotEmpty &&
+              cleaned.toLowerCase() != q.toLowerCase() &&
+              merged.length < limit) {
+            try {
+              final res2 = await _request(
+                call: 'search.getArtistResults',
+                queryParameters: {
+                  'q': cleaned,
+                  'p': 0,
+                  'n': limit,
+                  'sort': 'popularity',
+                  'category': 'best',
+                },
+              );
+              final results2 = res2['results'];
+              if (results2 is List) {
+                for (final item in results2.whereType<Map<String, dynamic>>()) {
+                  final a = _mapArtistSummary(item);
+                  final key = a.id.isNotEmpty ? a.id : a.name.toLowerCase();
+                  if (a.name.isNotEmpty && seen.add(key)) merged.add(a);
+                }
+              }
+            } catch (_) {}
+          }
+          artists = merged;
+        }
+
+        return artists.take(limit).toList();
       });
 
   @override
   Future<List<AlbumSummary>> searchAlbums(String query, {int limit = 10}) =>
       _cached('albums:$query:$limit', () async {
-        final res = await _request(
-          call: 'search.getAlbumResults',
-          queryParameters: {
-            'q': query,
-            'p': 0,
-            'n': limit,
-            'sort': 'popularity',
-            'category': 'best',
-          },
-        );
-        final results = res['results'];
-        if (results is! List) return [];
-        return results
-            .whereType<Map<String, dynamic>>()
-            .map(_mapAlbumSummary)
-            .toList();
+        final q = query.trim();
+        if (q.isEmpty) return const [];
+
+        List<AlbumSummary> albums = const [];
+        try {
+          final res = await _request(
+            call: 'search.getAlbumResults',
+            queryParameters: {
+              'q': q,
+              'p': 0,
+              'n': limit,
+              'sort': 'popularity',
+              'category': 'best',
+            },
+          );
+          final results = res['results'];
+          if (results is List) {
+            albums = results
+                .whereType<Map<String, dynamic>>()
+                .map(_mapAlbumSummary)
+                .where((alb) => alb.title.isNotEmpty)
+                .toList();
+          }
+        } catch (e) {
+          debugPrint('Primary search.getAlbumResults failed ($q): $e');
+        }
+
+        if (albums.length < 3) {
+          final seen = {
+            for (final a in albums)
+              a.id.isNotEmpty ? a.id : a.title.toLowerCase()
+          };
+          final merged = <AlbumSummary>[...albums];
+
+          try {
+            final suggestions = await searchSuggest(q);
+            for (final alb in suggestions.albums) {
+              final key = alb.id.isNotEmpty ? alb.id : alb.title.toLowerCase();
+              if (alb.title.isNotEmpty && seen.add(key)) merged.add(alb);
+            }
+          } catch (_) {}
+
+          final cleaned = _cleanSearchQuery(q);
+          if (cleaned.isNotEmpty &&
+              cleaned.toLowerCase() != q.toLowerCase() &&
+              merged.length < limit) {
+            try {
+              final res2 = await _request(
+                call: 'search.getAlbumResults',
+                queryParameters: {
+                  'q': cleaned,
+                  'p': 0,
+                  'n': limit,
+                  'sort': 'popularity',
+                  'category': 'best',
+                },
+              );
+              final results2 = res2['results'];
+              if (results2 is List) {
+                for (final item in results2.whereType<Map<String, dynamic>>()) {
+                  final alb = _mapAlbumSummary(item);
+                  final key =
+                      alb.id.isNotEmpty ? alb.id : alb.title.toLowerCase();
+                  if (alb.title.isNotEmpty && seen.add(key)) merged.add(alb);
+                }
+              }
+            } catch (_) {}
+          }
+          albums = merged;
+        }
+
+        return albums.take(limit).toList();
       });
 
   @override
@@ -503,7 +861,7 @@ class CloudMediaRepository implements MusicRepository {
 
   @override
   Future<ArtistDetails> artist(String id) => _cached('artist:$id', () async {
-    final (details, songsRes, albumsRes) = await (
+    final (details, songsPage0, songsPage1, songsPage2, albumsRes) = await (
       _request(
         call: 'artist.getArtistPageDetails',
         isAPIv4: true,
@@ -512,20 +870,42 @@ class CloudMediaRepository implements MusicRepository {
       _request(
         call: 'artist.getArtistMoreSong',
         queryParameters: {'artistId': id, 'page': 0},
-      ),
+      ).then((v) => v, onError: (_) => <String, dynamic>{}),
+      _request(
+        call: 'artist.getArtistMoreSong',
+        queryParameters: {'artistId': id, 'page': 1},
+      ).then((v) => v, onError: (_) => <String, dynamic>{}),
+      _request(
+        call: 'artist.getArtistMoreSong',
+        queryParameters: {'artistId': id, 'page': 2},
+      ).then((v) => v, onError: (_) => <String, dynamic>{}),
       _request(
         call: 'artist.getArtistMoreAlbum',
         isAPIv4: true,
         queryParameters: {'artistId': id, 'page': 0},
-      ),
+      ).then((v) => v, onError: (_) => <String, dynamic>{}),
     ).wait;
 
-    final rawTopSongs = songsRes['topSongs'];
-    final songsList = (rawTopSongs is Map && rawTopSongs['songs'] is List)
-        ? rawTopSongs['songs'] as List
-        : (details['topSongs'] is List ? details['topSongs'] as List : []);
+    final summary = _mapArtistSummary(details);
 
-    final tracks = songsList
+    final rawPage0 = songsPage0['topSongs'] ?? details['topSongs'];
+    final songsList0 = (rawPage0 is Map && rawPage0['songs'] is List)
+        ? rawPage0['songs'] as List
+        : (rawPage0 is List ? rawPage0 : []);
+
+    final rawPage1 = songsPage1['topSongs'] ?? songsPage1['songs'];
+    final songsList1 = (rawPage1 is Map && rawPage1['songs'] is List)
+        ? rawPage1['songs'] as List
+        : (rawPage1 is List ? rawPage1 : []);
+
+    final rawPage2 = songsPage2['topSongs'] ?? songsPage2['songs'];
+    final songsList2 = (rawPage2 is Map && rawPage2['songs'] is List)
+        ? rawPage2['songs'] as List
+        : (rawPage2 is List ? rawPage2 : []);
+
+    final allRawSongs = [...songsList0, ...songsList1, ...songsList2];
+
+    final tracks = allRawSongs
         .whereType<Map<String, dynamic>>()
         .map((item) {
           if (item.containsKey('more_info')) {
@@ -536,6 +916,13 @@ class CloudMediaRepository implements MusicRepository {
         .whereType<Track>()
         .toList();
 
+    if (summary.name.isNotEmpty && tracks.length < 25) {
+      try {
+        final searchHits = await searchTracks('${summary.name} songs', limit: 30);
+        tracks.addAll(searchHits);
+      } catch (_) {}
+    }
+
     final rawTopAlbums = albumsRes['topAlbums'];
     final albumsList = (rawTopAlbums is Map && rawTopAlbums['albums'] is List)
         ? rawTopAlbums['albums'] as List
@@ -545,8 +932,6 @@ class CloudMediaRepository implements MusicRepository {
         .whereType<Map<String, dynamic>>()
         .map(_mapAlbumSummary)
         .toList();
-
-    final summary = _mapArtistSummary(details);
 
     return ArtistDetails(
       summary: summary,

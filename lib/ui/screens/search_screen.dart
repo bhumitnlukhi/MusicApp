@@ -9,6 +9,7 @@ import '../../data/lyrics_repository.dart';
 import '../../data/models.dart';
 import '../../data/music_repository.dart';
 import '../../data/search_history_store.dart';
+import '../../personalization/personalization_controller.dart';
 import '../../recommendation/controller.dart';
 import '../../search/lyric_resolver.dart';
 import '../../search/search_assembler.dart';
@@ -170,16 +171,21 @@ class _BrowseContent extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final repo = context.read<MusicRepository>();
+    final pers = context.watch<PersonalizationController?>();
+    final langs = pers?.languages ?? const [];
+    final trendingMix = LocalCatalog.trending(langs);
+    final genresList = LocalCatalog.genres(langs);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _RecentSearchChips(onSelect: onSelectQuery),
         SectionHeader(
           'Trending Now',
-          onSeeAll: () => context.openMix(Catalog.trending),
+          onSeeAll: () => context.openMix(trendingMix),
         ),
         AsyncView<List<Track>>(
-          load: () => repo.mixTracks(Catalog.trending),
+          load: () => repo.mixTracks(trendingMix),
           builder: (context, tracks) {
             final top = tracks.take(5).toList();
             return Column(
@@ -210,7 +216,7 @@ class _BrowseContent extends StatelessWidget {
             crossAxisSpacing: 8,
             childAspectRatio: 2.0,
             children: [
-              for (final (i, genre) in Catalog.genres.indexed)
+              for (final (i, genre) in genresList.indexed)
                 Entrance(
                   index: i,
                   child: _GenreTile(mix: genre),
@@ -314,10 +320,9 @@ class _SearchResults extends StatelessWidget {
         final (tracks, artists, albums) = results;
         context.read<RecommendationController>().recordSearch(query);
         if (tracks.isEmpty && artists.isEmpty && albums.isEmpty) {
-          return MessageView(
-            icon: Icons.search_off_rounded,
-            title: 'No results for "$query"',
-            subtitle: 'Try a different spelling or search by lyrics.',
+          return _LyricsSearchResults(
+            key: ValueKey('lyrics-auto-$query'),
+            query: query,
           );
         }
 

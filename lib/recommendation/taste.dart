@@ -171,3 +171,22 @@ double artistAffinity(Map<String, double> scores, Track track) {
   if (max <= 0) return 0;
   return (raw / max).clamp(0.0, 1.0);
 }
+
+extension TasteSnapshotVector on TasteSnapshot {
+  /// Weighted combination of long-term (70%) and short-term recent (30%) artist preference:
+  /// P_user = alpha * P_long + beta * P_recent
+  double combinedArtistAffinity(Track track, {double alpha = 0.70, double beta = 0.30}) {
+    final longScore = artistAffinity(longArtists, track);
+    final shortScore = artistAffinity(sessionArtists, track);
+    return (alpha * longScore + beta * shortScore).clamp(0.0, 1.0);
+  }
+
+  /// Vector similarity score combining taste vector affinity, audio attributes, and language.
+  double tasteVectorMatch(Track track) {
+    final artistAff = combinedArtistAffinity(track);
+    final langAff = languages.containsKey((track.language ?? '').toLowerCase()) ? 0.9 : 0.4;
+    final energyScore = track.energy ?? 0.5;
+    final valenceScore = track.valence ?? 0.5;
+    return (0.50 * artistAff + 0.30 * langAff + 0.10 * energyScore + 0.10 * valenceScore).clamp(0.0, 1.0);
+  }
+}

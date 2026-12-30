@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/models.dart';
 import '../../recommendation/controller.dart';
+import '../../state/home_controller.dart';
 import '../../state/player_controller.dart';
 import '../widgets/common.dart';
 import '../widgets/mini_player.dart';
@@ -69,6 +70,9 @@ class _HomeShellState extends State<HomeShell> {
 
   void _select(int i) {
     if (i != 1) _searchFocus.unfocus();
+    if (_tab == i && i == 0) {
+      context.read<HomeController>().setSelection('All');
+    }
     setState(() => _tab = i);
   }
 

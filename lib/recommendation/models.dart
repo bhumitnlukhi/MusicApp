@@ -57,6 +57,16 @@ class RecEvent {
   /// languages are listened to without looking every track up again.
   final String? language;
 
+  double get completionRatio {
+    final pos = positionMs ?? 0;
+    final dur = durationMs ?? 0;
+    if (dur <= 0) return 0.0;
+    return (pos / dur).clamp(0.0, 1.0);
+  }
+
+  bool get isEarlySkip => type == RecEventType.trackSkipped && completionRatio < 0.20;
+  bool get isLateSkip => type == RecEventType.trackSkipped && completionRatio >= 0.50;
+
   Map<String, dynamic> toJson() => {
     'id': id,
     'type': type.name,
@@ -116,12 +126,53 @@ class RankedTrack {
     required this.score,
     required this.parts,
     required this.sources,
+    this.chartRank,
   });
 
   final Track track;
   final double score;
   final Map<String, double> parts;
   final Set<String> sources;
+  final int? chartRank;
+
+  /// Calculated match percentage for display (78% to 99%).
+  int get matchPercentage {
+    final base = (score * 22).clamp(0.0, 20.0);
+    final vector = parts['vector'] ?? 0.5;
+    final val = 75 + base.toInt() + (vector * 4).toInt();
+    return val.clamp(78, 99);
+  }
+
+  /// User-facing explainability reason.
+  String get explainabilityTag {
+    if (chartRank != null && chartRank! > 0) {
+      return '#$chartRank Chart Hit';
+    }
+    final yearStr = track.year ?? '';
+    final yearInt = int.tryParse(yearStr);
+    final currentYear = DateTime.now().year;
+    if (yearInt != null && yearInt >= currentYear - 1) {
+      return '$yearInt Release';
+    }
+    final long = parts['longTerm'] ?? 0.0;
+    final sess = parts['session'] ?? 0.0;
+    final content = parts['content'] ?? 0.0;
+    final collab = parts['collaborative'] ?? 0.0;
+    final search = parts['search'] ?? 0.0;
+
+    if (long > 0.4 || sess > 0.4) return 'Top Taste Match';
+    if (content > 0.4) return 'Based on recent plays';
+    if (collab > 0.3) return 'Listeners like you love this';
+    if (search > 0.3) return 'Matches search history';
+    if (sources.contains('new_release')) return 'New Release';
+    if (sources.contains('radio')) return 'Similar Vibe';
+    if (sources.contains('popular')) return 'Trending Track';
+    final mood = track.inferredMood;
+    if (mood.isNotEmpty) {
+      return '${mood[0].toUpperCase()}${mood.substring(1)} Vibe';
+    }
+    return '$matchPercentage% Match';
+  }
 }
 
 /// Starting rank weights. Only their ratios matter, since ranking compares

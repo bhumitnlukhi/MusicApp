@@ -50,8 +50,6 @@ List<String> resolveLanguages(LanguageSignals signals, {int max = 3}) {
     add(manual[i], 4.0 - 0.3 * i);
   }
 
-  // Listening history counts in proportion to how much of it there is, so a
-  // handful of plays cannot override the region and device signals.
   final total = signals.history.values.fold(0.0, (a, b) => a + (b > 0 ? b : 0));
   if (total > 0) {
     final confidence = (total / 12).clamp(0.0, 1.0);
@@ -63,10 +61,15 @@ List<String> resolveLanguages(LanguageSignals signals, {int max = 3}) {
   for (var i = 0; i < signals.region.length; i++) {
     add(signals.region[i], 1.6 - 0.3 * i);
   }
-  for (var i = 0; i < signals.deviceLanguages.length; i++) {
-    add(signals.deviceLanguages[i], (1.2 - 0.25 * i).clamp(0.3, 1.2));
+
+  // Only inject automatic device and inIndia fallback defaults if manual is empty
+  if (manual.isEmpty) {
+    for (var i = 0; i < signals.deviceLanguages.length; i++) {
+      add(signals.deviceLanguages[i], (1.2 - 0.25 * i).clamp(0.3, 1.2));
+    }
+    if (signals.inIndia) add('hindi', 1.5);
   }
-  if (signals.inIndia) add('hindi', 1.5);
+
   if (scores.isEmpty) add('english', 1.0);
 
   final ranked = scores.entries.toList()
@@ -83,7 +86,6 @@ List<String> resolveLanguages(LanguageSignals signals, {int max = 3}) {
     }
   }
 
-  // Never drop what the user chose or the regional language.
   for (final l in manual) {
     keep(l);
   }
@@ -94,10 +96,9 @@ List<String> resolveLanguages(LanguageSignals signals, {int max = 3}) {
   for (final l in picked) {
     keep(l);
   }
-  // Keep best-scoring first even though the guaranteed ones were added early.
   result.sort((a, b) {
     final byScore = (scores[b] ?? 0).compareTo(scores[a] ?? 0);
     return byScore != 0 ? byScore : a.compareTo(b);
   });
-  return result;
+  return result.take(max).toList();
 }

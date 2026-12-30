@@ -42,6 +42,10 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
   static const _staleAfter = Duration(minutes: 30);
 
   List<String> _languages = const [];
+  String _selectedLanguageFilter = 'All';
+  String _activeSelection = 'All';
+  final Map<String, List<Track>> _pickedCache = {};
+  final Map<String, List<HomeSongs>> _mixesCache = {};
   HomeFeed? _feed;
   List<Track> _picked = const [];
   List<HomeSongs> _dynamicMixes = const [];
@@ -60,23 +64,131 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
   bool get loading => _loading;
   DateTime? get refreshedAt => _refreshedAt;
 
+  String get greeting {
+    final hour = DateTime.now().hour;
+    if (hour >= 5 && hour < 12) return 'Good Morning';
+    if (hour >= 12 && hour < 17) return 'Good Afternoon';
+    if (hour >= 17 && hour < 22) return 'Good Evening';
+    return 'Late Night Vibe';
+  }
+
+  String get selectedLanguageFilter => _selectedLanguageFilter;
+  set selectedLanguageFilter(String lang) {
+    if (_selectedLanguageFilter == lang) return;
+    _selectedLanguageFilter = lang;
+    _notify();
+    unawaited(setSelection(_activeSelection));
+  }
+
+  String get activeSelection => _activeSelection;
+
+  Future<void> setSelection(String sel) async {
+    final target = sel.trim();
+    _activeSelection = target;
+    _notify();
+
+    final lang = _selectedLanguageFilter == 'All' ? null : _selectedLanguageFilter;
+    final cacheKey = '${target}_${lang ?? "all"}';
+
+    if (_pickedCache.containsKey(cacheKey) && _mixesCache.containsKey(cacheKey)) {
+      _picked = _pickedCache[cacheKey]!;
+      _dynamicMixes = _mixesCache[cacheKey]!;
+      _notify();
+      return;
+    }
+
+    final generation = _generation;
+    bool stale() => _disposed || generation != _generation || _activeSelection != target;
+
+    try {
+      final queryTarget = (target == 'All' || target == 'Overview') ? 'For You' : target;
+      final tracks = await recommendation.forSelection(queryTarget, language: lang, limit: 20);
+      if (stale()) return;
+      if (tracks.isNotEmpty) {
+        _picked = tracks;
+        _pickedCache[cacheKey] = tracks;
+      }
+
+      final mixes = await recommendation.dynamicMixesForSelection(queryTarget, language: lang, limit: 10);
+      if (stale()) return;
+      if (mixes.isNotEmpty) {
+        _dynamicMixes = [for (final m in mixes) HomeSongs(m.title, m.tracks)];
+        _mixesCache[cacheKey] = _dynamicMixes;
+      }
+
+      _notify();
+    } catch (e) {
+      debugPrint('Selection update failed for $target (lang: $lang): $e');
+    }
+  }
+
   HomeFeed? get feed => _feed;
   List<Track> get picked => _picked;
   List<HomeSongs> get dynamicMixes => _dynamicMixes;
   HomeSongs? get becausePlayed => _becausePlayed;
   HomeSongs? get becauseSearched => _becauseSearched;
 
-  /// Trending and new songs, the listener's first language first.
-  List<Track> get trending => _byLanguage(_feed?.tracks ?? const []);
-  List<PlaylistSummary> get charts => _byTitle(_feed?.charts ?? const []);
-  List<PlaylistSummary> get playlists => _byTitle(_feed?.playlists ?? const []);
-  List<AlbumSummary> get albums => _feed?.albums ?? const [];
-  List<ArtistSummary> get artists => _feed?.artists ?? const [];
+  /// Trending and new songs, filtered by active language filter if specified.
+  List<Track> get trending {
+    final all = _feed?.tracks ?? const [];
+    if (_selectedLanguageFilter == 'All') return _byLanguage(all);
+    final target = _selectedLanguageFilter.toLowerCase();
+    final filtered = all.where((t) => (t.language ?? '').toLowerCase() == target).toList();
+    return filtered.isNotEmpty ? filtered : _byLanguage(all);
+  }
 
-  // Mixes rebuilt around the listener's languages.
-  Mix get hero => LocalCatalog.hero(_languages);
-  List<Mix> get mixes => LocalCatalog.madeForYou(_languages);
-  Map<String, Mix> get filters => LocalCatalog.filters(_languages);
+  List<PlaylistSummary> get charts {
+    final all = _feed?.charts ?? const [];
+    if (_selectedLanguageFilter == 'All') return _byTitle(all);
+    final target = _selectedLanguageFilter.toLowerCase();
+    final filtered = all.where((p) => p.title.toLowerCase().contains(target) || p.subtitle.toLowerCase().contains(target)).toList();
+    return filtered.isNotEmpty ? filtered : _byTitle(all);
+  }
+
+  List<PlaylistSummary> get playlists {
+    final all = _feed?.playlists ?? const [];
+    if (_selectedLanguageFilter == 'All') return _byTitle(all);
+    final target = _selectedLanguageFilter.toLowerCase();
+    final filtered = all.where((p) => p.title.toLowerCase().contains(target) || p.subtitle.toLowerCase().contains(target)).toList();
+    return filtered.isNotEmpty ? filtered : _byTitle(all);
+  }
+
+  List<AlbumSummary> get albums {
+    final all = _feed?.albums ?? const [];
+    if (_selectedLanguageFilter == 'All') return all;
+    final target = _selectedLanguageFilter.toLowerCase();
+    final filtered = all.where((a) => a.title.toLowerCase().contains(target) || a.artist.toLowerCase().contains(target)).toList();
+    return filtered.isNotEmpty ? filtered : all;
+  }
+
+  List<ArtistSummary> get artists {
+    final all = _feed?.artists ?? const [];
+    if (_selectedLanguageFilter == 'All') return const [];
+    final target = _selectedLanguageFilter.toLowerCase();
+    return all.where((a) => a.name.toLowerCase().contains(target)).toList();
+  }
+
+  // Mixes rebuilt around the listener's active selection & languages.
+  Mix get hero {
+    final activeLangs = _selectedLanguageFilter == 'All'
+        ? _languages
+        : [_selectedLanguageFilter.toLowerCase(), ..._languages];
+    return LocalCatalog.heroForSelection(_activeSelection, activeLangs);
+  }
+
+  List<Mix> get mixes {
+    final activeLangs = _selectedLanguageFilter == 'All'
+        ? _languages
+        : [_selectedLanguageFilter.toLowerCase(), ..._languages];
+    return LocalCatalog.madeForYouSelection(_activeSelection, activeLangs);
+  }
+
+  Map<String, Mix> get filters {
+    final activeLangs = _selectedLanguageFilter == 'All'
+        ? _languages
+        : [_selectedLanguageFilter.toLowerCase(), ..._languages];
+    return LocalCatalog.filters(activeLangs);
+  }
 
   Future<void>? _starting;
 
@@ -114,18 +226,34 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
     final langs = _languages;
     _notify();
 
-    if (force) recommendation.engine.clearCache();
+    if (force) {
+      recommendation.engine.clearCache();
+      _pickedCache.clear();
+      _mixesCache.clear();
+    }
 
     bool stale() => _disposed || generation != _generation;
 
     try {
-      await Future.wait([
-        _loadFeed(langs, force: force, stale: stale),
-        _loadPicked(stale),
-        _loadDynamicMixes(stale),
-        _loadBecausePlayed(stale),
-        _loadBecauseSearched(stale),
-      ]);
+      if (_activeSelection != 'All' && _activeSelection != 'Overview') {
+        final lang = _selectedLanguageFilter == 'All' ? null : _selectedLanguageFilter;
+        final tracks = await recommendation.forSelection(_activeSelection, language: lang, limit: 20);
+        if (!stale()) {
+          _picked = tracks;
+        }
+        final mixes = await recommendation.dynamicMixesForSelection(_activeSelection, language: lang, limit: 10);
+        if (!stale()) {
+          _dynamicMixes = [for (final m in mixes) HomeSongs(m.title, m.tracks)];
+        }
+      } else {
+        await Future.wait([
+          _loadFeed(langs, force: force, stale: stale, notifyOnFinish: false),
+          _loadPicked(stale, notifyOnFinish: false),
+          _loadDynamicMixes(stale, notifyOnFinish: false),
+          _loadBecausePlayed(stale, notifyOnFinish: false),
+          _loadBecauseSearched(stale, notifyOnFinish: false),
+        ]);
+      }
     } finally {
       if (!stale()) {
         _loading = false;
@@ -139,13 +267,14 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
     List<String> langs, {
     required bool force,
     required bool Function() stale,
+    bool notifyOnFinish = true,
   }) async {
     try {
       final fresh = await recommendation.engine.homeFeed(langs, force: force);
       if (stale()) return;
       if (!fresh.isEmpty) {
         _feed = fresh;
-        _notify();
+        if (notifyOnFinish) _notify();
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString(_kFeed, jsonEncode(fresh.toJson()));
       }
@@ -155,18 +284,18 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _loadPicked(bool Function() stale) async {
+  Future<void> _loadPicked(bool Function() stale, {bool notifyOnFinish = true}) async {
     try {
       final tracks = await recommendation.forYou(limit: 20);
       if (stale()) return;
       _picked = tracks;
-      _notify();
+      if (notifyOnFinish) _notify();
     } catch (e) {
       debugPrint('Picked for you failed: $e');
     }
   }
 
-  Future<void> _loadDynamicMixes(bool Function() stale) async {
+  Future<void> _loadDynamicMixes(bool Function() stale, {bool notifyOnFinish = true}) async {
     if (!recommendation.personalization) {
       _dynamicMixes = const [];
       return;
@@ -175,13 +304,13 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
       final mixes = await recommendation.dynamicMixes();
       if (stale()) return;
       _dynamicMixes = [for (final m in mixes) HomeSongs(m.title, m.tracks)];
-      _notify();
+      if (notifyOnFinish) _notify();
     } catch (e) {
       debugPrint('Dynamic mixes failed: $e');
     }
   }
 
-  Future<void> _loadBecausePlayed(bool Function() stale) async {
+  Future<void> _loadBecausePlayed(bool Function() stale, {bool notifyOnFinish = true}) async {
     if (!recommendation.personalization) {
       _becausePlayed = null;
       return;
@@ -199,13 +328,13 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
       _becausePlayed = tracks.length >= 4
           ? HomeSongs('Because you played ${seed.title}', tracks)
           : null;
-      _notify();
+      if (notifyOnFinish) _notify();
     } catch (e) {
       debugPrint('Because you played failed: $e');
     }
   }
 
-  Future<void> _loadBecauseSearched(bool Function() stale) async {
+  Future<void> _loadBecauseSearched(bool Function() stale, {bool notifyOnFinish = true}) async {
     if (!recommendation.personalization) {
       _becauseSearched = null;
       return;
@@ -238,7 +367,7 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
       _becauseSearched = out.length >= 4
           ? HomeSongs('Because you searched “$query”', out)
           : null;
-      _notify();
+      if (notifyOnFinish) _notify();
     } catch (e) {
       debugPrint('Because you searched failed: $e');
     }

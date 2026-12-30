@@ -41,8 +41,12 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
   final Map<String, ArtistSummary> _artists = {};
   final Set<String> _genres = {};
   List<ArtistSummary> _suggestions = const [];
+  List<ArtistSummary> _searchResults = const [];
+  String _searchQuery = '';
   bool _loadingArtists = false;
+  bool _searchingArtists = false;
   bool _saving = false;
+  final TextEditingController _searchController = TextEditingController();
 
   @override
   void initState() {
@@ -57,32 +61,96 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
     });
   }
 
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
   Future<void> _loadArtists() async {
     if (_languages.isEmpty) return;
     setState(() => _loadingArtists = true);
     final repo = context.read<MusicRepository>();
-    final found = <String, ArtistSummary>{};
+    final orderedList = <ArtistSummary>[];
+    final seenIds = <String>{};
+    final seenNames = <String>{};
+
     try {
-      for (final lang in _languages.take(2)) {
-        final hits = await repo.searchArtists('popular $lang singers', limit: 12);
-        for (final a in hits) {
-          found.putIfAbsent(a.id, () => a);
-        }
+      final topArtistNames = MusicLanguages.topArtistsFor(_languages.toList());
+
+      // 1. Fetch top curated artists preserving exact priority list order
+      final artistFutures = topArtistNames.map((name) async {
         try {
-          final feed = await repo.homeFeed([lang]);
-          for (final a in feed.artists) {
-            found.putIfAbsent(a.id, () => a);
+          final hits = await repo.searchArtists(name, limit: 3);
+          if (hits.isNotEmpty) {
+            final targetLower = name.toLowerCase().trim();
+            final best = hits.firstWhere(
+              (h) => h.name.toLowerCase().trim() == targetLower || h.name.toLowerCase().trim().contains(targetLower),
+              orElse: () => hits.first,
+            );
+            return best;
           }
         } catch (_) {}
+        return null;
+      });
+
+      final results = await Future.wait(artistFutures);
+      for (final artist in results) {
+        if (artist != null && artist.id.isNotEmpty && artist.name.isNotEmpty) {
+          final nameKey = artist.name.toLowerCase().trim();
+          if (seenIds.add(artist.id) && seenNames.add(nameKey)) {
+            orderedList.add(artist);
+          }
+        }
       }
+
+      // 2. Supplement with artists from localized home feed at the end
+      try {
+        final feed = await repo.homeFeed(_languages.toList());
+        for (final a in feed.artists) {
+          final nameKey = a.name.toLowerCase().trim();
+          if (a.id.isNotEmpty && a.name.isNotEmpty && seenIds.add(a.id) && seenNames.add(nameKey)) {
+            orderedList.add(a);
+          }
+        }
+      } catch (_) {}
     } catch (e) {
       debugPrint('Taste artist suggestions failed: $e');
     }
     if (!mounted) return;
     setState(() {
-      _suggestions = found.values.take(24).toList();
+      _suggestions = orderedList;
       _loadingArtists = false;
     });
+  }
+
+  Future<void> _performArtistSearch(String query) async {
+    final q = query.trim();
+    if (q.isEmpty) {
+      setState(() {
+        _searchQuery = '';
+        _searchResults = const [];
+        _searchingArtists = false;
+      });
+      return;
+    }
+    setState(() {
+      _searchQuery = q;
+      _searchingArtists = true;
+    });
+    try {
+      final repo = context.read<MusicRepository>();
+      final hits = await repo.searchArtists(q, limit: 18);
+      if (!mounted) return;
+      setState(() {
+        _searchResults = hits;
+        _searchingArtists = false;
+      });
+    } catch (e) {
+      debugPrint('Artist search error: $e');
+      if (!mounted) return;
+      setState(() => _searchingArtists = false);
+    }
   }
 
   Future<void> _next() async {
@@ -244,8 +312,13 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
                     1 => _ArtistStep(
                         key: const ValueKey('artists'),
                         loading: _loadingArtists,
+                        searching: _searchingArtists,
+                        searchQuery: _searchQuery,
+                        searchController: _searchController,
                         suggestions: _suggestions,
+                        searchResults: _searchResults,
                         selected: _artists,
+                        onSearchChanged: _performArtistSearch,
                         onToggle: (artist) {
                           setState(() {
                             if (_artists.containsKey(artist.id)) {
@@ -365,89 +438,201 @@ class _ArtistStep extends StatelessWidget {
   const _ArtistStep({
     super.key,
     required this.loading,
+    required this.searching,
+    required this.searchQuery,
+    required this.searchController,
     required this.suggestions,
+    required this.searchResults,
     required this.selected,
+    required this.onSearchChanged,
     required this.onToggle,
   });
 
   final bool loading;
+  final bool searching;
+  final String searchQuery;
+  final TextEditingController searchController;
   final List<ArtistSummary> suggestions;
+  final List<ArtistSummary> searchResults;
   final Map<String, ArtistSummary> selected;
+  final ValueChanged<String> onSearchChanged;
   final ValueChanged<ArtistSummary> onToggle;
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    if (loading) {
-      return const Center(child: CircularProgressIndicator());
-    }
-    if (suggestions.isEmpty) {
-      return Center(
-        child: Text(
-          'Could not load artist suggestions. Continue with genres.',
-          style: AppText.ui(13, color: p.muted),
-          textAlign: TextAlign.center,
+    final displayList = searchQuery.isNotEmpty ? searchResults : suggestions;
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+          child: Container(
+            height: 46,
+            decoration: BoxDecoration(
+              color: p.surface,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: p.border),
+            ),
+            child: TextField(
+              controller: searchController,
+              onChanged: onSearchChanged,
+              style: AppText.ui(14, color: p.fg),
+              decoration: InputDecoration(
+                hintText: 'Search any artist...',
+                hintStyle: AppText.ui(13.5, color: p.muted),
+                prefixIcon: Icon(Icons.search_rounded, color: p.muted, size: 20),
+                suffixIcon: searchQuery.isNotEmpty
+                    ? IconButton(
+                        icon: Icon(Icons.close_rounded, color: p.muted, size: 18),
+                        onPressed: () {
+                          searchController.clear();
+                          onSearchChanged('');
+                        },
+                      )
+                    : null,
+                border: InputBorder.none,
+                contentPadding: const EdgeInsets.symmetric(vertical: 12),
+              ),
+            ),
+          ),
         ),
-      );
-    }
-    return GridView.builder(
-      padding: const EdgeInsets.symmetric(horizontal: 20),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 3,
-        mainAxisSpacing: 12,
-        crossAxisSpacing: 12,
-        childAspectRatio: 0.78,
-      ),
-      itemCount: suggestions.length,
-      itemBuilder: (context, i) {
-        final artist = suggestions[i];
-        final on = selected.containsKey(artist.id);
-        return Pressable(
-          onTap: () => onToggle(artist),
-          child: Column(
+        const SizedBox(height: 8),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 2),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Expanded(
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 180),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: on ? p.accentText : Colors.transparent,
-                      width: 2,
-                    ),
-                    boxShadow: on
-                        ? [
-                            BoxShadow(
-                              color: p.accentText.withValues(alpha: 0.35),
-                              blurRadius: 12,
-                              offset: const Offset(0, 4),
-                            ),
-                          ]
-                        : null,
-                  ),
-                  child: Artwork(
-                    url: artist.imageUrl,
-                    radius: 10,
-                    icon: Icons.person_rounded,
+              Text(
+                searchQuery.isNotEmpty
+                    ? 'SEARCH RESULTS'
+                    : 'TOP LANGUAGE ARTISTS',
+                style: AppText.ui(11, weight: FontWeight.w700, color: p.muted),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: selected.length >= 5
+                      ? p.accentText.withValues(alpha: 0.18)
+                      : p.surface,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: selected.length >= 5 ? p.accentText : p.border,
                   ),
                 ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                artist.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
-                style: AppText.ui(
-                  11.5,
-                  weight: on ? FontWeight.w700 : FontWeight.w500,
-                  color: on ? p.accentText : p.fg,
+                child: Text(
+                  '${selected.length} / 5 selected',
+                  style: AppText.ui(
+                    11,
+                    weight: FontWeight.w600,
+                    color: selected.length >= 5 ? p.accentText : p.muted,
+                  ),
                 ),
               ),
             ],
           ),
-        );
-      },
+        ),
+        const SizedBox(height: 8),
+        Expanded(
+          child: loading || searching
+              ? const Center(child: CircularProgressIndicator())
+              : displayList.isEmpty
+                  ? Center(
+                      child: Text(
+                        searchQuery.isNotEmpty
+                            ? 'No artists found for "$searchQuery"'
+                            : 'Could not load artist suggestions. Try searching above!',
+                        style: AppText.ui(13, color: p.muted),
+                        textAlign: TextAlign.center,
+                      ),
+                    )
+                  : GridView.builder(
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                      gridDelegate:
+                          const SliverGridDelegateWithFixedCrossAxisCount(
+                        crossAxisCount: 3,
+                        mainAxisSpacing: 12,
+                        crossAxisSpacing: 12,
+                        childAspectRatio: 0.78,
+                      ),
+                      itemCount: displayList.length,
+                      itemBuilder: (context, i) {
+                        final artist = displayList[i];
+                        final on = selected.containsKey(artist.id);
+                        return Pressable(
+                          onTap: () => onToggle(artist),
+                          child: Column(
+                            children: [
+                              Expanded(
+                                child: Stack(
+                                  children: [
+                                    AnimatedContainer(
+                                      duration: const Duration(milliseconds: 180),
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(12),
+                                        border: Border.all(
+                                          color: on
+                                              ? p.accentText
+                                              : Colors.transparent,
+                                          width: 2,
+                                        ),
+                                        boxShadow: on
+                                            ? [
+                                                BoxShadow(
+                                                  color: p.accentText
+                                                      .withValues(alpha: 0.35),
+                                                  blurRadius: 12,
+                                                  offset: const Offset(0, 4),
+                                                ),
+                                              ]
+                                            : null,
+                                      ),
+                                      child: Artwork(
+                                        url: artist.imageUrl,
+                                        radius: 10,
+                                        icon: Icons.person_rounded,
+                                      ),
+                                    ),
+                                    if (on)
+                                      Positioned(
+                                        top: 6,
+                                        right: 6,
+                                        child: Container(
+                                          padding: const EdgeInsets.all(2),
+                                          decoration: BoxDecoration(
+                                            color: p.accentText,
+                                            shape: BoxShape.circle,
+                                          ),
+                                          child: const Icon(
+                                            Icons.check_rounded,
+                                            size: 14,
+                                            color: AppColors.ink,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                artist.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.center,
+                                style: AppText.ui(
+                                  11.5,
+                                  weight:
+                                      on ? FontWeight.w700 : FontWeight.w500,
+                                  color: on ? p.accentText : p.fg,
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+        ),
+      ],
     );
   }
 }

@@ -152,6 +152,13 @@ class _FakeRepo implements MusicRepository {
   }) async => _tracks.take(limit).toList();
 
   @override
+  Future<List<Track>> moodTracks(
+    String mood, {
+    List<String>? languages,
+    int limit = 20,
+  }) async => _tracks.take(limit).toList();
+
+  @override
   void clearCache() {}
 }
 

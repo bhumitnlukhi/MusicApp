@@ -32,12 +32,13 @@ class Artwork extends StatelessWidget {
       child: Icon(icon, color: p.muted, size: (size ?? 48) * 0.4),
     );
     final dpr = MediaQuery.devicePixelRatioOf(context);
+    final targetWidth = ((size ?? 320) * dpr).round().clamp(96, 640);
     Widget image = url.isEmpty
         ? placeholder
         : CachedNetworkImage(
             imageUrl: url,
             fit: BoxFit.cover,
-            memCacheWidth: ((size ?? 320) * dpr).round(),
+            memCacheWidth: targetWidth,
             placeholder: (_, _) => placeholder,
             errorWidget: (_, _, _) => placeholder,
             fadeInDuration: const Duration(milliseconds: 200),

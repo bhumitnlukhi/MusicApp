@@ -74,10 +74,10 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
     ),
     audioLoadConfiguration: const AudioLoadConfiguration(
       androidLoadControl: AndroidLoadControl(
-        minBufferDuration: Duration(seconds: 15),
-        maxBufferDuration: Duration(seconds: 50),
-        bufferForPlaybackDuration: Duration(seconds: 2),
-        bufferForPlaybackAfterRebufferDuration: Duration(seconds: 5),
+        minBufferDuration: Duration(seconds: 5),
+        maxBufferDuration: Duration(seconds: 40),
+        bufferForPlaybackDuration: Duration(milliseconds: 1000),
+        bufferForPlaybackAfterRebufferDuration: Duration(seconds: 3),
       ),
     ),
   );

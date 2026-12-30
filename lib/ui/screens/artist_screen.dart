@@ -317,7 +317,7 @@ class _ArtistBodyState extends State<_ArtistBody> {
           if (topTracks.isNotEmpty) ...[
             SliverToBoxAdapter(
               child: SectionHeader(
-                'Popular',
+                _showAllSongs ? 'All Songs (${topTracks.length})' : 'Popular Songs',
                 onSeeAll: topTracks.length > 5
                     ? () => setState(() => _showAllSongs = !_showAllSongs)
                     : null,
@@ -331,7 +331,7 @@ class _ArtistBodyState extends State<_ArtistBody> {
                   index: i,
                   child: TrackTile(
                     track: t,
-                    number: '${i + 1}',
+                    number: (i + 1).toString().padLeft(2, '0'),
                     subtitle: t.playCount != null
                         ? '${formatCount(t.playCount!)} plays'
                         : t.album,
@@ -340,6 +340,23 @@ class _ArtistBodyState extends State<_ArtistBody> {
                 );
               },
             ),
+            if (topTracks.length > 5)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                  child: TextButton.icon(
+                    onPressed: () => setState(() => _showAllSongs = !_showAllSongs),
+                    icon: Icon(
+                      _showAllSongs ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
+                      color: p.accentText,
+                    ),
+                    label: Text(
+                      _showAllSongs ? 'Show Fewer' : 'Show All ${topTracks.length} Songs',
+                      style: AppText.ui(13, weight: FontWeight.w600, color: p.accentText),
+                    ),
+                  ),
+                ),
+              ),
           ],
           if (artist.albums.isNotEmpty) ...[
             const SliverToBoxAdapter(child: SectionHeader('Albums')),

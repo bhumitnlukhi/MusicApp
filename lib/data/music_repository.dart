@@ -46,6 +46,13 @@ abstract class MusicRepository {
     int limit = 20,
   });
 
+  /// Songs matching a specific mood or activity (e.g. 'happy', 'chill', 'romantic', 'workout', 'focus', 'party', 'sleep').
+  Future<List<Track>> moodTracks(
+    String mood, {
+    List<String>? languages,
+    int limit = 20,
+  }) async => const [];
+
   /// Drop in-memory request caches. Safe no-op for sources without a cache.
   void clearCache() {}
 }

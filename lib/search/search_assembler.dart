@@ -74,17 +74,60 @@ class SearchAssembler {
       knownArtists: knownArtists,
     );
 
+    var effectiveArtists = List<ArtistSummary>.from(artists);
+    if (effectiveArtists.isEmpty && tracks.isNotEmpty) {
+      final seen = <String>{};
+      for (final t in tracks) {
+        if (t.artist.isNotEmpty) {
+          final names = t.artist.split(RegExp(r'[,&/]'));
+          for (final raw in names) {
+            final name = raw.trim();
+            if (name.isNotEmpty && seen.add(name.toLowerCase())) {
+              effectiveArtists.add(
+                ArtistSummary(
+                  id: t.artistId ?? 'art_${name.hashCode}',
+                  name: name,
+                  imageUrl: t.imageUrl,
+                ),
+              );
+            }
+          }
+        }
+      }
+    }
+
+    var effectiveAlbums = List<AlbumSummary>.from(albums);
+    if (effectiveAlbums.isEmpty && tracks.isNotEmpty) {
+      final seen = <String>{};
+      for (final t in tracks) {
+        if (t.album.isNotEmpty) {
+          final key = t.albumId.isNotEmpty ? t.albumId : t.album.toLowerCase();
+          if (seen.add(key)) {
+            effectiveAlbums.add(
+              AlbumSummary(
+                id: t.albumId.isNotEmpty ? t.albumId : 'alb_${t.album.hashCode}',
+                title: t.album,
+                artist: t.artist,
+                year: t.year ?? '2026',
+                imageUrl: t.imageUrl,
+              ),
+            );
+          }
+        }
+      }
+    }
+
     TopResult? topResult;
 
     // Pick top result based on intent
-    if (intent.type == QueryIntentType.artist && artists.isNotEmpty) {
-      topResult = TopResult.artist(artists.first);
+    if (intent.type == QueryIntentType.artist && effectiveArtists.isNotEmpty) {
+      topResult = TopResult.artist(effectiveArtists.first);
     } else if (tracks.isNotEmpty) {
       topResult = TopResult.track(tracks.first);
-    } else if (artists.isNotEmpty) {
-      topResult = TopResult.artist(artists.first);
-    } else if (albums.isNotEmpty) {
-      topResult = TopResult.album(albums.first);
+    } else if (effectiveArtists.isNotEmpty) {
+      topResult = TopResult.artist(effectiveArtists.first);
+    } else if (effectiveAlbums.isNotEmpty) {
+      topResult = TopResult.album(effectiveAlbums.first);
     }
 
     // Filter out top result from remaining lists so it's not duplicated
@@ -97,7 +140,7 @@ class SearchAssembler {
     }
 
     final remainingArtists = <ArtistSummary>[];
-    for (final a in artists) {
+    for (final a in effectiveArtists) {
       if (topResult?.type == TopResultType.artist && topResult?.artist?.id == a.id) {
         continue;
       }
@@ -105,7 +148,7 @@ class SearchAssembler {
     }
 
     final remainingAlbums = <AlbumSummary>[];
-    for (final alb in albums) {
+    for (final alb in effectiveAlbums) {
       if (topResult?.type == TopResultType.album && topResult?.album?.id == alb.id) {
         continue;
       }

@@ -59,6 +59,21 @@ class ContentSimilarity {
     if ((a.music ?? '').isNotEmpty && (b.music ?? '').isNotEmpty) {
       add(0.04, _jaccard(tokens(a.music!), tokens(b.music!)));
     }
+    if (a.bpm != null && b.bpm != null && a.bpm! > 0 && b.bpm! > 0) {
+      final gap = (a.bpm! - b.bpm!).abs() / math.max(a.bpm!, b.bpm!);
+      add(0.04, (1 - gap).clamp(0.0, 1.0));
+    }
+    if (a.energy != null && b.energy != null) {
+      final gap = (a.energy! - b.energy!).abs();
+      add(0.04, (1 - gap).clamp(0.0, 1.0));
+    }
+    if (a.valence != null && b.valence != null) {
+      final gap = (a.valence! - b.valence!).abs();
+      add(0.04, (1 - gap).clamp(0.0, 1.0));
+    }
+    if ((a.moodTag ?? '').isNotEmpty || (b.moodTag ?? '').isNotEmpty) {
+      add(0.06, a.inferredMood == b.inferredMood ? 1.0 : 0.0);
+    }
     if (weight == 0) return 0;
     return (score / weight).clamp(0.0, 1.0);
   }

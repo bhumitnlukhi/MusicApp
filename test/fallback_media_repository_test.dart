@@ -88,4 +88,18 @@ void main() {
     expect(tracks, isNotEmpty);
     expect(tracks.first.id.startsWith('fallback_'), isTrue);
   });
+
+  test('FallbackMediaRepository handles searchArtists failure with fallback artists', () async {
+    final fallbackRepo = FallbackMediaRepository(primary: _FailingRepo());
+
+    final artists = await fallbackRepo.searchArtists('Melofy');
+    expect(artists, isNotEmpty);
+  });
+
+  test('FallbackMediaRepository handles searchAlbums failure with fallback albums', () async {
+    final fallbackRepo = FallbackMediaRepository(primary: _FailingRepo());
+
+    final albums = await fallbackRepo.searchAlbums('Acoustic');
+    expect(albums, isNotEmpty);
+  });
 }

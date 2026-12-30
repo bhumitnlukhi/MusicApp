@@ -16,6 +16,7 @@ import 'recommendation/controller.dart';
 import 'state/accent_controller.dart';
 import 'state/equalizer_controller.dart';
 import 'state/home_controller.dart';
+import 'state/in_app_review_controller.dart';
 import 'state/library_controller.dart';
 import 'state/local_audio_controller.dart';
 import 'state/lyrics_controller.dart';
@@ -41,6 +42,7 @@ Future<void> main() async {
   final themeMode = await ThemeModeController.load();
   final streamQuality = await StreamQualityController.load();
   final searchHistory = await SearchHistoryStore.load();
+  final inAppReviewController = InAppReviewController()..start();
 
   final cloudRepository = CloudMediaRepository(quality: streamQuality);
   final musicRepository = FallbackMediaRepository(primary: cloudRepository);
@@ -60,6 +62,7 @@ Future<void> main() async {
         // music source — no UI changes needed.
         ChangeNotifierProvider.value(value: streamQuality),
         ChangeNotifierProvider.value(value: searchHistory),
+        ChangeNotifierProvider.value(value: inAppReviewController),
         Provider<MusicRepository>(
           create: (_) => musicRepository,
         ),

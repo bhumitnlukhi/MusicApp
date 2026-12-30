@@ -20,6 +20,7 @@ class TrackTile extends StatelessWidget {
     this.number,
     this.showArtwork = true,
     this.subtitle,
+    this.tag,
     this.onRemove,
     this.trailing,
   });
@@ -33,6 +34,9 @@ class TrackTile extends StatelessWidget {
 
   /// Overrides the default subtitle (artist name).
   final String? subtitle;
+
+  /// Optional algorithm explainability tag or match score (e.g. "98% Match").
+  final String? tag;
 
   /// Adds "Remove from this playlist" to the menu.
   final VoidCallback? onRemove;
@@ -140,11 +144,35 @@ class TrackTile extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 3),
-                  Text(
-                    subtitle ?? track.artist,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppText.ui(11.5, color: p.muted),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          subtitle ?? track.artist,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppText.ui(11.5, color: p.muted),
+                        ),
+                      ),
+                      if (tag != null && tag!.isNotEmpty) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                          decoration: BoxDecoration(
+                            color: p.accentText.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(
+                              color: p.accentText.withValues(alpha: 0.3),
+                              width: 0.5,
+                            ),
+                          ),
+                          child: Text(
+                            tag!,
+                            style: AppText.ui(9.5, weight: FontWeight.w600, color: p.accentText),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ],
               ),

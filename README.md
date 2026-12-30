@@ -27,7 +27,7 @@ A music streaming app built with Flutter, with a bold editorial design: ink-blac
 - **Wide layout**: side navigation rail on screens ≥ 600 dp; landscape Now Playing split view
 - **Settings**: theme mode, streaming bitrate (with `_320`→`_160`→`_96` fallback), autoplay, personalization, music languages, taste dashboard, cache clear, About & Legal
 
-**Version:** **v1.4.0+4** (4th upload). See [`RELEASE_NOTES.md`](RELEASE_NOTES.md), [`SEARCH_QUEUE_PLAN.md`](SEARCH_QUEUE_PLAN.md), and [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md).
+**Version:** **v1.5.0+5** (5th upload). See [`RELEASE_NOTES.md`](RELEASE_NOTES.md), [`DEVELOPMENT_PLAN_v1.5.0.md`](DEVELOPMENT_PLAN_v1.5.0.md), and [`DEVELOPMENT_PLAN.md`](DEVELOPMENT_PLAN.md).
 
 ## Screens
 

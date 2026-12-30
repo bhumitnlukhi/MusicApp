@@ -19,6 +19,12 @@ class Track {
     this.language,
     this.year,
     this.music,
+    this.bpm,
+    this.energy,
+    this.valence,
+    this.acousticness,
+    this.danceability,
+    this.moodTag,
     this.otherVersions = const [],
   });
 
@@ -50,8 +56,51 @@ class Track {
   /// Composer / music credit from the catalog, when present.
   final String? music;
 
+  /// Audio characteristics for mood & recommendation engines.
+  final int? bpm;
+  final double? energy;
+  final double? valence;
+  final double? acousticness;
+  final double? danceability;
+  final String? moodTag;
+
   /// Alternative recordings/editions of the same work (e.g. covers, remixes, lofi).
   final List<Track> otherVersions;
+
+  String get inferredMood {
+    final tag = moodTag;
+    if (tag != null && tag.isNotEmpty) return tag.toLowerCase();
+    final titleLower = title.toLowerCase();
+    if (titleLower.contains('workout') ||
+        titleLower.contains('gym') ||
+        titleLower.contains('dance') ||
+        titleLower.contains('party')) {
+      return 'workout';
+    }
+    if (titleLower.contains('chill') ||
+        titleLower.contains('lofi') ||
+        titleLower.contains('relax') ||
+        titleLower.contains('acoustic')) {
+      return 'chill';
+    }
+    if (titleLower.contains('love') ||
+        titleLower.contains('romantic') ||
+        titleLower.contains('dil') ||
+        titleLower.contains('pyaar')) {
+      return 'romantic';
+    }
+    if (titleLower.contains('study') ||
+        titleLower.contains('focus') ||
+        titleLower.contains('instrumental')) {
+      return 'focus';
+    }
+    if (titleLower.contains('sleep') ||
+        titleLower.contains('night') ||
+        titleLower.contains('lullaby')) {
+      return 'sleep';
+    }
+    return 'happy';
+  }
 
   Track copyWith({
     String? id,
@@ -68,6 +117,12 @@ class Track {
     String? language,
     String? year,
     String? music,
+    int? bpm,
+    double? energy,
+    double? valence,
+    double? acousticness,
+    double? danceability,
+    String? moodTag,
     List<Track>? otherVersions,
   }) => Track(
     id: id ?? this.id,
@@ -84,6 +139,12 @@ class Track {
     language: language ?? this.language,
     year: year ?? this.year,
     music: music ?? this.music,
+    bpm: bpm ?? this.bpm,
+    energy: energy ?? this.energy,
+    valence: valence ?? this.valence,
+    acousticness: acousticness ?? this.acousticness,
+    danceability: danceability ?? this.danceability,
+    moodTag: moodTag ?? this.moodTag,
     otherVersions: otherVersions ?? this.otherVersions,
   );
 
@@ -114,6 +175,12 @@ class Track {
     'language': language,
     'year': year,
     'music': music,
+    'bpm': bpm,
+    'energy': energy,
+    'valence': valence,
+    'acousticness': acousticness,
+    'danceability': danceability,
+    'moodTag': moodTag,
   };
 
   factory Track.fromJson(Map<String, dynamic> json) => Track(
@@ -133,6 +200,12 @@ class Track {
     language: json['language'] as String?,
     year: json['year'] as String?,
     music: json['music'] as String?,
+    bpm: json['bpm'] as int?,
+    energy: (json['energy'] as num?)?.toDouble(),
+    valence: (json['valence'] as num?)?.toDouble(),
+    acousticness: (json['acousticness'] as num?)?.toDouble(),
+    danceability: (json['danceability'] as num?)?.toDouble(),
+    moodTag: json['moodTag'] as String?,
   );
 }
 
