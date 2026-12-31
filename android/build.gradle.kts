@@ -1,3 +1,7 @@
+buildscript {
+    extra.set("kotlin_version", "2.1.10")
+}
+
 allprojects {
     repositories {
         google()
@@ -17,6 +21,18 @@ subprojects {
 }
 subprojects {
     project.evaluationDependsOn(":app")
+}
+subprojects {
+    configurations.all {
+        resolutionStrategy {
+            force("com.google.android.gms:play-services-measurement:22.2.0")
+            force("com.google.android.gms:play-services-measurement-api:22.2.0")
+            force("com.google.android.gms:play-services-measurement-impl:22.2.0")
+            force("com.google.android.gms:play-services-measurement-sdk:22.2.0")
+            force("com.google.android.gms:play-services-measurement-sdk-api:22.2.0")
+            force("com.google.android.gms:play-services-measurement-base:22.2.0")
+        }
+    }
 }
 
 tasks.register<Delete>("clean") {

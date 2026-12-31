@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1041086048171",
+    "project_id": "melofy-bestminders",
+    "storage_bucket": "melofy-bestminders.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1041086048171:android:141792f3efcd69be72d4ee",
+        "android_client_info": {
+          "package_name": "com.bestminders.melofy"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDvuHAj3j9TzF_lz-X3j2G15phpvRhHtNE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
