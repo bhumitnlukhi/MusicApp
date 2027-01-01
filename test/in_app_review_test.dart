@@ -40,16 +40,41 @@ void main() {
       expect(controller.shouldPrompt, isFalse);
     });
 
-    test('Second launch triggers review prompt', () async {
-      final fakeReview = _FakeInAppReview();
-      final controller1 = InAppReviewController(inAppReview: fakeReview);
-      await controller1.start();
+    Future<InAppReviewController> launch(DateTime now) async {
+      final controller = InAppReviewController(
+        inAppReview: _FakeInAppReview(),
+        now: () => now,
+      );
+      await controller.start();
+      return controller;
+    }
 
-      final controller2 = InAppReviewController(inAppReview: fakeReview);
-      await controller2.start();
+    Future<void> finishSongs(int count) async {
+      for (var i = 0; i < count; i++) {
+        await InAppReviewController.recordFinishedSong();
+      }
+    }
 
-      expect(controller2.launchCount, equals(2));
-      expect(controller2.shouldPrompt, isTrue);
+    final day1 = DateTime(2027);
+    final day5 = DateTime(2027, 1, 5);
+
+    test('Second launch alone does not prompt', () async {
+      await launch(day1);
+      expect((await launch(day1)).shouldPrompt, isFalse);
+    });
+
+    test('Prompts after ten finished songs and a few days', () async {
+      await launch(day1);
+      await finishSongs(9);
+      expect((await launch(day5)).shouldPrompt, isFalse);
+      await finishSongs(1);
+      expect((await launch(day5)).shouldPrompt, isTrue);
+    });
+
+    test('Never prompts on the first days', () async {
+      await launch(day1);
+      await finishSongs(50);
+      expect((await launch(DateTime(2027, 1, 3))).shouldPrompt, isFalse);
     });
 
     test('Triggering native review requests Play Store review', () async {
@@ -65,11 +90,20 @@ void main() {
 
     test('without the review dialog the store never opens on its own', () async {
       final fakeReview = _FakeInAppReview(available: false);
-      for (var launch = 1; launch <= 8; launch++) {
-        final controller = InAppReviewController(inAppReview: fakeReview);
+      await finishSongs(InAppReviewController.minFinishedSongs);
+      var prompts = 0;
+      for (var day = 1; day <= 12; day++) {
+        final controller = InAppReviewController(
+          inAppReview: fakeReview,
+          now: () => DateTime(2027, 1, day),
+        );
         await controller.start();
-        if (controller.shouldPrompt) await controller.triggerNativeReview();
+        if (controller.shouldPrompt) {
+          prompts++;
+          await controller.triggerNativeReview();
+        }
       }
+      expect(prompts, greaterThan(0));
       expect(fakeReview.requested, isFalse);
 
       final controller = InAppReviewController(inAppReview: fakeReview);

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:music_app/core/theme/app_theme.dart';
@@ -17,6 +19,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _Repo implements MusicRepository {
   final artistSearches = <String>[];
+  bool offline = false;
 
   @override
   Future<List<Track>> searchTracks(String query, {int limit = 20}) async =>
@@ -28,6 +31,7 @@ class _Repo implements MusicRepository {
     int limit = 10,
   }) async {
     artistSearches.add(query);
+    if (offline) throw const SocketException('offline');
     return [ArtistSummary(id: 'id-$query', name: query, imageUrl: '')];
   }
 
@@ -38,8 +42,10 @@ class _Repo implements MusicRepository {
   }) async => const [];
 
   @override
-  Future<HomeFeed> homeFeed(List<String> languages) async =>
-      HomeFeed(languages: languages, fetchedAt: DateTime.now());
+  Future<HomeFeed> homeFeed(List<String> languages) async {
+    if (offline) throw const SocketException('offline');
+    return HomeFeed(languages: languages, fetchedAt: DateTime.now());
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -145,16 +151,17 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       await tester.tap(find.text('Continue'));
       await tester.pump(const Duration(seconds: 1));
-      expect(find.text('ARTISTS'), findsOneWidget);
+      expect(find.text('Who do you play most?'), findsOneWidget);
+      expect(find.text('2 of 3'), findsOneWidget);
 
       await tester.binding.handlePopRoute();
       await tester.pump(const Duration(seconds: 1));
-      expect(find.text('LANGUAGES'), findsOneWidget);
+      expect(find.text('What do you listen to?'), findsOneWidget);
 
       // Hindi is still picked, so Continue goes straight on.
       await tester.tap(find.text('Continue'));
       await tester.pump(const Duration(seconds: 1));
-      expect(find.text('ARTISTS'), findsOneWidget);
+      expect(find.text('Who do you play most?'), findsOneWidget);
     });
 
     testWidgets('a retake starts from the last answers', (tester) async {
@@ -168,7 +175,43 @@ void main() {
       await open(tester, const TasteOnboardingScreen(replaceWithHome: false));
       await tester.tap(find.text('Continue'));
       await tester.pump(const Duration(seconds: 1));
-      expect(find.text('2 of 5 selected'), findsOneWidget);
+      expect(find.text('Pick 3 more'), findsOneWidget);
+      expect(find.byTooltip('Remove Arijit Singh'), findsOneWidget);
+      expect(find.byTooltip('Remove Pritam'), findsOneWidget);
+      expect(
+        tester.widget<FilledButton>(find.byType(FilledButton)).onPressed,
+        isNull,
+      );
+
+      await tester.tap(find.byTooltip('Remove Pritam'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Pick 4 more'), findsOneWidget);
+    });
+
+    testWidgets('a fourth language is not added', (tester) async {
+      await open(tester, const TasteOnboardingScreen());
+      for (final name in ['Hindi', 'English', 'Punjabi', 'Gujarati']) {
+        await tester.ensureVisible(find.text(name).last);
+        await tester.tap(find.text(name).last);
+        await tester.pump(const Duration(milliseconds: 300));
+      }
+      expect(find.byIcon(Icons.check_circle_outline_rounded), findsNWidgets(3));
+    });
+
+    testWidgets('offline artists can be retried or skipped', (tester) async {
+      repo.offline = true;
+      await open(tester, const TasteOnboardingScreen());
+      await tester.tap(find.text('Hindi'));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('Continue'));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('No internet'), findsOneWidget);
+      expect(find.text('Try again'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Skip this step'));
+      await tester.tap(find.text('Skip this step'));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('What fits your day?'), findsOneWidget);
     });
   });
 }

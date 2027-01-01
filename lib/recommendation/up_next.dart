@@ -1,4 +1,5 @@
 import '../data/models.dart';
+import 'ranker.dart';
 import 'similarity.dart';
 
 /// Orders a "play this next" list the way YouTube Music / Spotify radio does.
@@ -15,8 +16,32 @@ class UpNext {
     int limit = 10,
     /// Already-heard songs (listening history). They stay out of Next.
     List<Track> avoid = const [],
+    /// The song the session started from. Next must suit it too.
+    Track? anchor,
   }) {
     if (limit <= 0 || pool.isEmpty) return const [];
+    // Barely played songs only fill the places better ones leave.
+    final low = [for (final t in pool) if (_barelyPlayed(t)) t];
+    if (low.isNotEmpty && low.length < pool.length) {
+      final best = pick(
+        seed: seed,
+        pool: [for (final t in pool) if (!_barelyPlayed(t)) t],
+        limit: limit,
+        avoid: avoid,
+        anchor: anchor,
+      );
+      if (best.length >= limit) return best;
+      return [
+        ...best,
+        ...pick(
+          seed: seed,
+          pool: low,
+          limit: limit - best.length,
+          avoid: [...avoid, ...best],
+          anchor: anchor,
+        ),
+      ];
+    }
     final seedArtist = ContentSimilarity.primaryArtist(seed);
     final artistBucket = <Track>[];
     final relatedBucket = <Track>[];
@@ -27,8 +52,8 @@ class UpNext {
         if (t.id.isNotEmpty) t.id,
     };
     final seenWorks = <String>{
-      _compact(workTokens(seed)),
-      for (final t in avoid) _compact(workTokens(t)),
+      spellingKey(seed),
+      for (final t in avoid) spellingKey(t),
     };
 
     for (final track in pool) {
@@ -37,12 +62,19 @@ class UpNext {
       if (sameWork(seed, track) || nearDuplicateTitle(seed, track)) continue;
       // A bhajan does not belong after a romantic song, or the other way around.
       if (songKindsConflict(seed, track)) continue;
+      if (_extendsTitle(seed, track)) continue;
+      if (anchor != null &&
+          (songKindsConflict(anchor, track) ||
+              nearDuplicateTitle(anchor, track) ||
+              _extendsTitle(anchor, track))) {
+        continue;
+      }
       if (avoid.any(
         (past) => sameWork(past, track) || nearDuplicateTitle(past, track),
       )) {
         continue;
       }
-      final compact = _compact(workTokens(track));
+      final compact = spellingKey(track);
       if (compact.isNotEmpty && !seenWorks.add(compact)) continue;
       if (otherBucket.any((q) => sameWork(q, track)) ||
           relatedBucket.any((q) => sameWork(q, track)) ||
@@ -79,10 +111,21 @@ class UpNext {
     final seedArtistCap = onlyArtist ? limit : 3;
     const otherArtistCap = 2;
     final counts = <String, int>{};
+    // A singer is often credited after the composer. Counted anywhere, they
+    // hold less than half of the queue while there are other songs.
+    final credited = <String, int>{};
+    final creditCap = limit ~/ 2 - 1;
+    var capCredits = creditCap >= 3;
     final out = <Track>[];
     var a = 0, r = 0, o = 0;
 
     bool underCap(Track track) {
+      if (capCredits &&
+          ContentSimilarity.creditedArtists(
+            track,
+          ).any((name) => (credited[name] ?? 0) >= creditCap)) {
+        return false;
+      }
       final artist = ContentSimilarity.primaryArtist(track);
       if (artist.isEmpty) return true;
       final used = counts[artist] ?? 0;
@@ -94,8 +137,11 @@ class UpNext {
       while (index < bucket.length) {
         final track = bucket[index++];
         setIndex(index);
-        if (!underCap(track)) continue;
+        if (out.contains(track) || !underCap(track)) continue;
         out.add(track);
+        for (final name in ContentSimilarity.creditedArtists(track)) {
+          credited[name] = (credited[name] ?? 0) + 1;
+        }
         final artist = ContentSimilarity.primaryArtist(track);
         if (artist.isNotEmpty) {
           counts[artist] = (counts[artist] ?? 0) + 1;
@@ -114,7 +160,12 @@ class UpNext {
       pull(relatedBucket, (i) => r = i, r);
       if (out.length >= limit) break;
       pull(otherBucket, (i) => o = i, o);
-      if (out.length == before) break;
+      if (out.length == before) {
+        if (!capCredits) break;
+        // Rather the same singer again than a short queue.
+        capCredits = false;
+        a = r = o = 0;
+      }
     }
     return out;
   }
@@ -140,7 +191,18 @@ class UpNext {
     return union == 0 ? 0 : inter / union;
   }
 
-  static String _compact(List<String> tokens) => tokens.join();
+  /// "Lag Ja Gale Se Phir" after "Lag Jaa Gale": the same tune again.
+  static bool _extendsTitle(Track seed, Track track) {
+    final words = workTokens(seed).length;
+    final extra = workTokens(track).length - words;
+    return words >= 3 &&
+        extra > 0 &&
+        extra <= 2 &&
+        spellingKey(track).startsWith(spellingKey(seed));
+  }
+
+  static bool _barelyPlayed(Track track) =>
+      (track.playCount ?? Ranker.fewPlays) < Ranker.fewPlays;
 
   static bool _isForm(String token) => const {
     'chalisa',

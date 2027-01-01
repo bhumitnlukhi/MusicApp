@@ -615,13 +615,11 @@ class _HeartButtonState extends State<HeartButton>
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final accent = p.isDark ? p.accent : AppColors.ink;
+    final accent = p.accentText;
     return IconButton(
       onPressed: widget.onTap,
       tooltip: widget.liked ? 'Unlike' : 'Like',
-      visualDensity: VisualDensity.compact,
-      padding: const EdgeInsets.all(8),
-      constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
       icon: AnimatedBuilder(
         animation: _c,
         builder: (context, _) {
@@ -744,7 +742,13 @@ class _MoodBackdropState extends State<MoodBackdrop>
     return Stack(
       fit: StackFit.expand,
       children: [
-        ColoredBox(color: Color.lerp(p.bg, p.accentDeep, widget.intensity)!),
+        ColoredBox(
+          color: Color.lerp(
+            p.bg,
+            p.accentDeep,
+            widget.intensity * (p.isDark ? 1 : 0.06),
+          )!,
+        ),
         if (url != null && url.isNotEmpty)
           RepaintBoundary(
             child: AnimatedSwitcher(
@@ -758,7 +762,7 @@ class _MoodBackdropState extends State<MoodBackdrop>
               child: BlurredArt(
                 key: ValueKey(url),
                 url: url,
-                opacity: 0.55 * widget.intensity,
+                opacity: (p.isDark ? 0.45 : 0.25) * widget.intensity,
               ),
             ),
           ),
@@ -766,10 +770,10 @@ class _MoodBackdropState extends State<MoodBackdrop>
           child: CustomPaint(
             painter: _BlobPainter(
               _c,
-              accent: p.accent,
+              accent: p.glow,
               glow: p.glow,
               deep: p.accentDeep,
-              intensity: widget.intensity,
+              intensity: widget.intensity * (p.isDark ? 0.8 : 0.45),
             ),
           ),
         ),
@@ -779,7 +783,7 @@ class _MoodBackdropState extends State<MoodBackdrop>
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
               colors: [
-                Colors.black.withValues(alpha: 0.25),
+                p.bg.withValues(alpha: 0.35),
                 Colors.transparent,
                 fadeTo.withValues(alpha: 0.85),
                 fadeTo,

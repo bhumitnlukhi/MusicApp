@@ -21,7 +21,7 @@
         android:layout_height="match_parent"
         android:contentDescription="@null"
         android:scaleType="fitCenter"
-        android:src="@drawable/ic_widget_equalizer_frame1"
+        android:src="@drawable/ic_widget_playing"
         android:visibility="gone" />
 
 </FrameLayout>

@@ -9,7 +9,7 @@ enum SleepTimerPreset {
   min30('30 minutes', Duration(minutes: 30)),
   min45('45 minutes', Duration(minutes: 45)),
   min60('60 minutes', Duration(minutes: 60)),
-  endOfTrack('End of Track', null),
+  endOfTrack('End of song', null),
   custom('Custom', null);
 
   const SleepTimerPreset(this.label, this.duration);
@@ -19,14 +19,18 @@ enum SleepTimerPreset {
 
 class SleepTimerController extends ChangeNotifier {
   SleepTimerController(this._playerController) {
-    _playerController.addListener(_onPlayerChanged);
+    _finishedSub = _playerController.trackFinished.listen(_onTrackFinished);
   }
 
+  /// Pause this close to the end, so the next song never starts.
+  static const _endMargin = Duration(milliseconds: 300);
+
   final PlayerController _playerController;
+  late final StreamSubscription<void> _finishedSub;
+  StreamSubscription<Duration>? _positionSub;
   Timer? _ticker;
   Duration? _remaining;
   SleepTimerPreset _preset = SleepTimerPreset.off;
-  String? _startedTrackId;
 
   SleepTimerPreset get preset => _preset;
   Duration? get remaining => _remaining;
@@ -46,7 +50,9 @@ class SleepTimerController extends ChangeNotifier {
   void setEndOfTrack() {
     cancelTimer();
     _preset = SleepTimerPreset.endOfTrack;
-    _startedTrackId = _playerController.current?.id;
+    // Applies to whichever song is playing when one ends, so a manual skip
+    // moves the timer to the new song.
+    _positionSub = _playerController.finePositionStream().listen(_onPosition);
     _playerController.setVolumeFadeFactor(1.0);
     notifyListeners();
   }
@@ -56,7 +62,7 @@ class SleepTimerController extends ChangeNotifier {
     _ticker = null;
     _remaining = null;
     _preset = SleepTimerPreset.off;
-    _startedTrackId = null;
+    _stopWatchingPosition();
     _playerController.setVolumeFadeFactor(1.0);
     notifyListeners();
   }
@@ -84,13 +90,31 @@ class SleepTimerController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _onPlayerChanged() {
-    if (_preset == SleepTimerPreset.endOfTrack) {
-      final currentTrackId = _playerController.current?.id;
-      if (_startedTrackId != null && currentTrackId != _startedTrackId) {
-        _onTimerCompleted();
-      }
-    }
+  void _onPosition(Duration position) {
+    if (!isEndOfTrack || !_playerController.isAdvancing) return;
+    final length = _playerController.loadedDuration;
+    if (length == null || length <= _endMargin) return;
+    if (length - position > _endMargin) return;
+    _finishEndOfTrack();
+  }
+
+  /// Fallback when the position updates missed the end of the song.
+  void _onTrackFinished(void _) {
+    if (!isEndOfTrack) return;
+    final movedOn = _playerController.isPlaying;
+    _finishEndOfTrack();
+    // The next song has just started: put it back to its beginning.
+    if (movedOn) _playerController.seek(Duration.zero);
+  }
+
+  void _finishEndOfTrack() {
+    _playerController.pause();
+    _onTimerCompleted();
+  }
+
+  void _stopWatchingPosition() {
+    _positionSub?.cancel();
+    _positionSub = null;
   }
 
   void _onTimerCompleted() {
@@ -98,7 +122,7 @@ class SleepTimerController extends ChangeNotifier {
     _ticker = null;
     _remaining = null;
     _preset = SleepTimerPreset.off;
-    _startedTrackId = null;
+    _stopWatchingPosition();
 
     if (_playerController.isPlaying) {
       _playerController.togglePlay();
@@ -109,7 +133,8 @@ class SleepTimerController extends ChangeNotifier {
 
   @override
   void dispose() {
-    _playerController.removeListener(_onPlayerChanged);
+    _finishedSub.cancel();
+    _stopWatchingPosition();
     _ticker?.cancel();
     super.dispose();
   }

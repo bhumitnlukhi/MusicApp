@@ -3,153 +3,62 @@ import 'package:provider/provider.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../state/lyrics_controller.dart';
-import 'motion.dart';
+import 'glass.dart';
 
-/// Precision timing adjustment with live preview via [LyricsController].
-Future<void> showLyricsOffsetDialog(BuildContext context) {
-  final theme = Theme.of(context);
-  return showModalBottomSheet<void>(
-    context: context,
-    backgroundColor: Colors.transparent,
-    isScrollControlled: true,
-    builder: (_) => Theme(
-      data: theme,
-      child: const LyricsOffsetDialog(),
-    ),
-  );
-}
+/// Timing controls shown under the lyrics top bar, so no line is covered.
+class LyricsTimingPanel extends StatelessWidget {
+  const LyricsTimingPanel({super.key, required this.onDone});
 
-class LyricsOffsetDialog extends StatelessWidget {
-  const LyricsOffsetDialog({super.key});
+  final VoidCallback onDone;
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
     final lyrics = context.watch<LyricsController>();
 
-    return Container(
-      margin: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
-      decoration: BoxDecoration(
-        color: p.bg,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: p.border),
-      ),
-      child: SafeArea(
-        top: false,
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: GlassCard(
+        padding: const EdgeInsets.all(12),
         child: Column(
-          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Center(
-              child: Container(
-                width: 36,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: p.border,
-                  borderRadius: BorderRadius.circular(2),
-                ),
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                'Lyric timing: ${lyrics.offsetLabel}',
+                style: AppText.ui(16, weight: FontWeight.w700, color: p.fg),
               ),
             ),
-            const SizedBox(height: 16),
             Text(
-              'LYRIC TIMING',
-              style: AppText.ui(
-                11,
-                weight: FontWeight.w700,
-                color: p.muted,
-                letterSpacing: 1.2,
-              ),
+              'Words late? Tap minus. Early? Tap plus.',
+              style: AppText.ui(13, color: p.muted),
             ),
-            const SizedBox(height: 6),
-            Text(
-              'Shift lyrics earlier (−) or later (+) to match the audio.',
-              style: AppText.ui(13, color: p.fg),
-            ),
-            const SizedBox(height: 20),
-            Container(
-              padding: const EdgeInsets.symmetric(vertical: 18),
-              decoration: BoxDecoration(
-                color: p.surface,
-                borderRadius: BorderRadius.circular(14),
-              ),
-              child: Column(
-                children: [
-                  Text(
-                    lyrics.offsetLabel,
-                    style: AppText.mono(
-                      28,
-                      weight: FontWeight.w700,
-                      color: p.accentText,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'current offset',
-                    style: AppText.ui(11, color: p.muted),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-            Row(
+            const SizedBox(height: 8),
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              spacing: 4,
+              runSpacing: 4,
               children: [
-                for (final step in const [-500, -100, 100, 500]) ...[
-                  Expanded(
-                    child: Pressable(
-                      onTap: () => lyrics.nudgeOffset(step),
-                      child: Container(
-                        height: 44,
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: p.surface,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: p.border),
-                        ),
-                        child: Text(
-                          step > 0 ? '+${step}ms' : '${step}ms',
-                          style: AppText.ui(
-                            12,
-                            weight: FontWeight.w600,
-                            color: p.fg,
-                          ),
-                        ),
-                      ),
+                for (final step in const [-500, -100, 100, 500])
+                  OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(60, 48),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
                     ),
+                    onPressed: () => lyrics.nudgeOffset(step),
+                    child: Text('${step > 0 ? '+' : ''}${step / 1000}s'),
                   ),
-                  if (step != 500) const SizedBox(width: 8),
-                ],
               ],
             ),
-            const SizedBox(height: 12),
-            Row(
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
               children: [
-                Expanded(
-                  child: TextButton(
-                    onPressed: lyrics.offsetMs == 0 ? null : lyrics.resetOffset,
-                    child: Text(
-                      'Reset',
-                      style: AppText.ui(13, weight: FontWeight.w600, color: p.muted),
-                    ),
-                  ),
+                TextButton(
+                  onPressed: lyrics.offsetMs == 0 ? null : lyrics.resetOffset,
+                  child: const Text('Reset'),
                 ),
-                Expanded(
-                  child: FilledButton(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: p.isDark ? p.accent : AppColors.ink,
-                      foregroundColor:
-                          p.isDark ? AppColors.ink : AppColors.paper,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    onPressed: () => Navigator.pop(context),
-                    child: Text(
-                      'Done',
-                      style: AppText.ui(13, weight: FontWeight.w700),
-                    ),
-                  ),
-                ),
+                TextButton(onPressed: onDone, child: const Text('Done')),
               ],
             ),
           ],

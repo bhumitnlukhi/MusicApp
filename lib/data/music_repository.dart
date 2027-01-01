@@ -25,6 +25,13 @@ abstract class MusicRepository {
   /// without a home feed return an empty one.
   Future<HomeFeed> homeFeed(List<String> languages);
 
+  /// Catalog playlists found by name. Sources without playlists have none.
+  Future<List<PlaylistSummary>> searchPlaylists(
+    String query, {
+    List<String>? languages,
+    int limit = 20,
+  }) async => const [];
+
   /// Editorial playlist (chart, editor pick) with its songs.
   Future<PlaylistDetails> catalogPlaylist(String id, {List<String>? languages});
 

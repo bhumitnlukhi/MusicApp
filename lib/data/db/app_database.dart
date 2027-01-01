@@ -125,9 +125,26 @@ class TasteStore {
         // file may or may not have it already.
         if (oldVersion < 2) await _createImpressions(db);
       },
+      onOpen: (db) async {
+        try {
+          await _pruneImpressions(db);
+        } catch (e) {
+          debugPrint('Could not prune impressions: $e');
+        }
+      },
     );
     return _db!;
   }
+
+  static const impressionMaxAge = Duration(days: 90);
+
+  static Future<void> _pruneImpressions(Database db) => db.delete(
+        'recommendation_impressions',
+        where: 'at < ?',
+        whereArgs: [
+          DateTime.now().subtract(impressionMaxAge).millisecondsSinceEpoch,
+        ],
+      );
 
   static Future<void> _createImpressions(Database db) async {
     await db.execute('''
@@ -178,6 +195,20 @@ class TasteStore {
       );
     }
     await batch.commit(noResult: true);
+  }
+
+  Future<void> deleteEvents(List<String> ids) async {
+    if (ids.isEmpty) return;
+    if (_memory) {
+      _memEvents.removeWhere((e) => ids.contains(e.id));
+      return;
+    }
+    final db = await _database;
+    await db.delete(
+      'listening_events',
+      where: 'id IN (${List.filled(ids.length, '?').join(',')})',
+      whereArgs: ids,
+    );
   }
 
   Future<List<RecEvent>> loadAllEvents() async {

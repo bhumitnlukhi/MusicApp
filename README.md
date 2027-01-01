@@ -1,6 +1,6 @@
 # Melofy — Flutter Music App
 
-A music streaming app built with Flutter, with a bold editorial design: ink-black and warm off-white screens, condensed headlines and a single neon accent. The accent **changes with every song**, using a color taken from the album art.
+A music streaming app built with Flutter, with one look taken from its logo: deep plum or soft light screens, one orange action color, and the logo ribbon as the song progress line. The player background follows the album art.
 
 > ⚠️ **Learning project only.** Music is loaded through `CloudMediaRepository`, which calls an **unofficial third-party catalog HTTP API** with Dio (there is no `cloud_media` pub.dev package in this project). Those songs are copyrighted, and using these endpoints goes against the catalog's Terms of Service. Don't publish this app to the Play Store / App Store, and don't monetize it. See [Switching the music source](#switching-the-music-source) for legal alternatives.
 
@@ -8,22 +8,23 @@ A music streaming app built with Flutter, with a bold editorial design: ink-blac
 
 ## Features
 
-- **Discover**: hero mix, recently played, personalized **Daily Mix / Language Focus / Deep Cuts**, popular artists, and filter chips (For You, Mood, New Releases, Charts)
-- **Search**: query intent, **canonical ranking** (popular original recordings ahead of covers / lofi / remixes), **lyric resolver** (lyric line → catalog recording), **Top Result** card, other-versions expander, recent searches, Trending Now seed radio, and Browse by Genre
-- **Library**: create, rename and delete playlists; Liked Songs; followed artists; saved albums
+- **Home**: jump back in, mix card, numbered trending list, recently played, personalized **Daily Mix / Language Focus / Deep Cuts**, popular artists, filter chips (For You, New Releases, Charts and more), language filter and mood stations. Shows an offline state and recovers by itself
+- **Search**: query intent, **canonical ranking** (popular original recordings ahead of covers / lofi / remixes), **lyric resolver** (lyric line → catalog recording), **Top Result** card, other-versions expander, "Also called" list for different songs with one title, era searches such as "90s hindi songs", suggestions while typing, recent searches, Trending now seed radio, and Browse by genre
+- **Library**: create, rename and delete playlists; liked songs; followed artists; saved albums; songs on this phone (Android); sort by date or name
 - **Artist page**: photo header, follower count, Follow button, popular songs, albums, About tab
 - **Album / playlist pages**: play, shuffle, save album, remove from playlist
-- **Now Playing**: large artwork, waveform scrubber, spectrum view, shuffle, repeat (all / one), like, equalizer, sleep timer, playback speed
+- **Now Playing**: large artwork, ribbon progress line, ribbon animation, shuffle, repeat (all / one), like, equalizer (Android), sleep timer, playback speed
 - **Synced lyrics**: karaoke word highlight, tap-to-seek, manual timing offset, optional translation line, SQLite offline cache (LRCLIB + lyrics.ovh fallback)
-- **Queue & Living Session**: multi-lane queue (**Now Playing**, **Your Queue**, **Radio from {seed}**), autoplay switch, early-skip “Less like this” snack, swipe to remove, clear, shuffle, repeat. Search / lyric taps play the seed, then fill a similar-song radio tail
+- **Queue & Living Session**: multi-lane queue (**Now Playing**, **Your Queue**, **Radio from {seed}**), autoplay switch, early-skip “Less like this” snack, drag to reorder, swipe or tap to remove with Undo, clear, shuffle, repeat. Search / lyric taps play the seed, then fill a similar-song radio tail
 - **Mini player** on every screen
 - **Background playback** with lock-screen / notification controls (Android and iOS; `stopWithTask=false` on Android)
-- **Per-song color theme**: accent and background from album art
+- **Voice requests (Android)**: tap the microphone and say "play Kesariya", "next song" or "agla gaana". Recognition runs on the phone. See [Voice](#voice)
+- **Themes**: follow phone, dark or light, for the whole app. Text up to 200 percent
 - **Taste onboarding**: languages → artists → genres quiz (first run + Settings retake); soft Home banner for existing users
 - Library data **on device** (SharedPreferences); listening taste / events / blocks in **SQLite** (`melofy_taste.db`)
 - **For You** on-device ranking with “Why this song?”, “Less like this”, and “Don’t play this artist”. Autoplay appends similar songs when the queue is nearly finished
 - **Audio**: 5-band equalizer with presets, sleep timer with 30-second fade, playback speed 0.5x–2.0x
-- **Backup**: JSON export / restore of likes, playlists, history, EQ, and search history
+- **Backup**: copy and paste a JSON backup of likes, playlists, saved albums, followed artists, recent songs, EQ, sound quality and search history. Restoring twice adds nothing twice
 - **Wide layout**: side navigation rail on screens ≥ 600 dp; landscape Now Playing split view
 - **Settings**: theme mode, streaming bitrate (with `_320`→`_160`→`_96` fallback), autoplay, personalization, music languages, taste dashboard, cache clear, About & Legal
 
@@ -31,18 +32,9 @@ A music streaming app built with Flutter, with a bold editorial design: ink-blac
 
 ## Screens
 
-| Screen | Theme |
-|---|---|
-| Onboarding / Taste quiz | Light |
-| Discover (Home) | Dark |
-| Search | Light |
-| Your Library | Dark |
-| Playlist / Album / Liked Songs | Light |
-| Artist | Dark |
-| Now Playing | Dark, tinted with the song's color |
-| Lyrics | Light |
-| Queue | Dark, tinted with the song's color |
-| Settings | Follows theme mode |
+Every screen follows the chosen theme (phone setting, dark or light). Onboarding and splash are always dark.
+
+Splash, Onboarding, Taste quiz, Home, Search, Library, Liked songs, Playlist, Album, Mix, Artist, Now Playing, Lyrics, Queue, Settings, Music languages, Hidden artists, Backup, Restore, Privacy policy, Voice, What you can say.
 
 ---
 
@@ -130,10 +122,12 @@ lib/
 │   ├── accent_controller.dart
 │   └── home_controller.dart
 ├── personalization/                 # Languages, optional region
+├── voice/                           # Speech engine, intent parser, song matcher, controller
 └── ui/
     ├── navigation.dart
     ├── screens/                     # Home, Search, Settings, Lyrics, Taste quiz, …
-    └── widgets/                     # TrackTile, explainability sheet, offset dialog, …
+    ├── voice/                       # Microphone button, voice sheet, setup, help
+    └── widgets/                     # glass, ribbon, TrackTile, sheets, …
 test/
 ├── widget_test.dart
 ├── personalization_test.dart
@@ -162,7 +156,7 @@ test/
   - `LibraryController` stores likes / playlists as JSON in `shared_preferences`.
   - `RecommendationController` + `TasteStore` persist listening events and blocks in SQLite.
   - `AccentController` watches the current song and produces its colors.
-- **Theming:** each screen is wrapped in `ThemedScreen`. Theme mode (System / Dark / Light / Dynamic) is controlled from Settings. Read colors with `context.palette`.
+- **Theming:** each screen is wrapped in `ThemedScreen`. Theme mode (Follow phone / Dark / Light) is controlled from Settings. Read colors with `context.palette`.
 
 ---
 
@@ -201,25 +195,31 @@ The ranker adds catalog relevance and language fit on top of taste. Songs in a l
 
 Home is rebuilt on every app open, after 30 minutes in the background, when languages change, and on pull-to-refresh. The last feed is saved so Home paints instantly offline.
 
+## Voice
+
+Android only for now. The microphone button is next to the bottom bar, in the player and in Search.
+
+- **On the phone:** speech is recognized locally with [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). No recording is kept or sent. A spoken song name goes to the catalog as a search.
+- **Model:** downloaded once at setup, about 71 MB, checked with a checksum and a self-test. Kroko ASR community model by Banafo. Its model card says CC BY-SA: check the licence before a release.
+- **Flow:** `SherpaSpeechEngine` (text) → `parseIntent` (typed intent) → `CommandExecutor` (existing controllers). There is one player, and voice never deletes anything.
+- **Languages:** English and Hinglish commands. Song names in Indian languages are matched by sound and can be misheard.
+- There is no wake phrase and no background listening.
+
 ## Design system
 
-| Token | Value | Used for |
+| Token | Dark | Light |
 |---|---|---|
-| Ink | `#0E0E0E` | Dark backgrounds, text on light screens |
-| Paper | `#ECE9E2` | Light backgrounds, text on dark screens |
-| Lime | `#D9F21E` | Default accent (until a song plays) |
-| Display font | Bebas Neue | Big headlines ("DISCOVER") |
-| UI font | Inter | Everything else |
-| Mono font | JetBrains Mono | Lyrics |
+| Background | `#140A1C` | `#FAF6FB` |
+| Surface / raised | `#22132E` / `#2D1A3B` | `#FFFFFF` / `#F1EAF4` |
+| Text / secondary | `#FBF1E8` / `#CBBBD6` | `#1E0F29` / `#65516F` |
+| Action fill, with `#2A0F02` text | `#FF8F52` | `#FF8F52` |
+| Orange as text or icon | `#FF8F52` | `#A83E00` |
+| Ribbon | `#FC914F` `#FC3B76` `#C828EB` `#825AFF` `#5C8CFF` | same |
 
-Fonts load at runtime through `google_fonts`.
+Font: Anek (SIL Open Font License), bundled in `assets/fonts`, with Devanagari, Gujarati and Gurmukhi. Smallest size 13. Shared widgets: [`glass.dart`](lib/ui/widgets/glass.dart), [`ribbon.dart`](lib/ui/widgets/ribbon.dart), [`common.dart`](lib/ui/widgets/common.dart). Use real blur (`GlassBar`) only for the bottom bar and mini player.
 
 ### Per-song colors
-`AccentController` downsamples the album art, groups its colorful pixels by hue, and picks the hue that covers the most of the cover. Greys, blacks, whites and most skin tones are ignored. From that hue it makes two colors:
-- **accent**: a bright, saturated tone (pills, waveform, hearts, play buttons, progress bars)
-- **deep**: a very dark shade (Now Playing / Queue background, mini player)
-
-Black-and-white covers get a color from a small neon palette instead, and the same song always gets the same color. On light screens, text and icons stay ink-colored for readability.
+`AccentController` downsamples the album art, groups its colorful pixels by hue, and picks the hue that covers the most of the cover. Only the Now Playing background uses these colors. Buttons and text keep the brand orange.
 
 ---
 
@@ -227,7 +227,7 @@ Black-and-white covers get a color from a small neon palette instead, and the sa
 
 - **Home / Search content:** edit [`lib/data/catalog.dart`](lib/data/catalog.dart). Each mix is a list of search queries whose results are interleaved and de-duplicated. Catalog search mostly matches song titles, so **artist names work best** as queries.
 - **Colors and fonts:** [`lib/core/theme/app_theme.dart`](lib/core/theme/app_theme.dart)
-- **Onboarding image:** add `assets/images/onboarding_hero.png`. Until then, a headphones icon is shown.
+- **Onboarding image:** replace `assets/images/onboarding_hero.webp` (portrait, about 1024 x 1536).
 - **App name:** currently "Melofy". Configured in `lib/main.dart` (`title`), `android/app/src/main/AndroidManifest.xml` (`android:label`) and `ios/Runner/Info.plist` (`CFBundleDisplayName`).
 
 ### Switching the music source
@@ -251,10 +251,12 @@ Legal options for a public release:
 | `just_audio` + `just_audio_background` | Playback, playlist queue, background audio + lock-screen controls |
 | `provider` | State management |
 | `cached_network_image` | Artwork loading + caching |
-| `google_fonts` | Bebas Neue, Inter, JetBrains Mono |
 | `shared_preferences` | Library, settings flags, theme / bitrate prefs |
 | `sqflite` | TasteStore (`melofy_taste.db`) and lyrics cache (`melofy_lyrics.db`) |
-| `material_color_utilities` | Color extraction for the per-song theme |
+| `material_color_utilities` | Color extraction for the player background |
+| `sherpa_onnx` | Speech recognition on the phone |
+| `crypto` | Checksum of the downloaded speech model |
+| `firebase_core`, `firebase_analytics`, `firebase_crashlytics` | Usage statistics and crash reports (Android; iOS has no Firebase config file yet) |
 | `geolocator` | Optional coarse location → region → languages (opt-in only) |
 
 Lyrics come from [LRCLIB](https://lrclib.net) (synced preferred), with a plain-text [lyrics.ovh](https://lyrics.ovh) fallback. No API key is needed.
@@ -263,14 +265,15 @@ Lyrics come from [LRCLIB](https://lrclib.net) (synced preferred), with a plain-t
 
 ## Known limitations
 
-- **Unofficial API:** the third-party catalog can change or block its endpoints at any time, which would break search and playback. `FallbackMediaRepository` only returns placeholder tracks with non-playable example URLs; it is not a Jamendo / Audius legal catalog.
-- **Search UX gaps:** typed autocomplete is implemented on the repository, but the Search field still waits for the 400 ms debounce and then loads full results. Lyric matches stay on the Lyrics pill; the All tab does not yet mix in lyric hits. Mood queries are classified, but the query text is not rewritten with the listener's languages.
-- **Queue UX gaps:** search radio is split into Your Queue / Radio lanes. Drag-to-reorder from v1.3.0 is not on the current Queue screen. RadioPool exists and is tested, but live radio fill still goes through `RecommendationEngine.recommend`.
+- **Unofficial API:** the third-party catalog can change or block its endpoints at any time, which would break search and playback.
+- **Lyric search:** a line finds a song only when the catalog knows that line. LRCLIB does not search inside lyric text.
+- **Autoplay:** the catalog has no tempo or energy data, so a queue can still drift in mood, for example after "Perfect".
+- **Voice:** tested with computer voices, not with real speakers. Expect misheard names, more so in noise.
 - **Editorial mixes** in `catalog.dart` are still search-query templates and can be off-topic; personalized Daily Mix / Language Focus / Deep Cuts use the recommender instead.
 - **Lyrics** aren't available for every song, especially regional tracks. Some lyric lines still resolve to a remix or a near-title match when LRCLIB has no hit.
 - **No accounts / sync:** library and taste stay on device. Uninstalling deletes them. JSON backup / restore is in Settings.
-- **Audio:** equalizer is Android `just_audio` DSP. Crossfade duration can be set in code but is not applied as a real crossfade graph. The Now Playing spectrum is an animated visualization, not live FFT of the stream. Volume normalization is not implemented.
-- **Platform support:** Android has MethodChannels for local audio + a home-screen widget, background media service (`stopWithTask=false`), and MediaStore scanning. iOS runs the Flutter UI and background audio; local-audio and widget channels are Android-only.
+- **Audio:** the equalizer is an Android system effect and is hidden on iPhone. Crossfade duration can be set in code but is not applied as a real crossfade graph. The ribbon animation in the player does not read the sound. Volume normalization is not implemented.
+- **Platform support:** Android has MethodChannels for local audio + a home-screen widget, background media service (`stopWithTask=false`), and MediaStore scanning. iOS runs the Flutter UI and background audio; songs on the phone, the widget, the equalizer and voice are Android-only.
 
 ## License
 

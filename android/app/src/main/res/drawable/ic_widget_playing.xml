@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Small bars under the logo while a song plays. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#FC914F" android:pathData="M 41.5,89.0 h 3 v 6 h -3 z" />
+    <path android:fillColor="#FC3B76" android:pathData="M 47.0,86.5 h 3 v 11 h -3 z" />
+    <path android:fillColor="#C828EB" android:pathData="M 52.5,88.0 h 3 v 8 h -3 z" />
+    <path android:fillColor="#825AFF" android:pathData="M 58.0,86.0 h 3 v 12 h -3 z" />
+    <path android:fillColor="#5C8CFF" android:pathData="M 63.5,89.5 h 3 v 5 h -3 z" />
+</vector>

@@ -12,6 +12,7 @@ import 'package:music_app/main.dart';
 import 'package:music_app/personalization/location_source.dart';
 import 'package:music_app/personalization/personalization_controller.dart';
 import 'package:music_app/recommendation/controller.dart';
+import 'package:music_app/recommendation/models.dart';
 import 'package:music_app/state/accent_controller.dart';
 import 'package:music_app/state/equalizer_controller.dart';
 import 'package:music_app/state/home_controller.dart';
@@ -24,9 +25,11 @@ import 'package:music_app/state/stream_quality_controller.dart';
 import 'package:music_app/state/theme_mode_controller.dart';
 import 'package:music_app/ui/navigation.dart';
 import 'package:music_app/ui/screens/artist_screen.dart';
+import 'package:music_app/ui/screens/discover_screen.dart';
 import 'package:music_app/ui/screens/home_shell.dart';
 import 'package:music_app/ui/screens/library_screen.dart';
 import 'package:music_app/ui/screens/now_playing_screen.dart';
+import 'package:music_app/ui/widgets/common.dart';
 import 'package:music_app/ui/widgets/mini_player.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -68,7 +71,21 @@ const _album = AlbumSummary(
   imageUrl: '',
 );
 
+/// Whether the fake catalog fails. Tests can change it while the app runs.
+var _offlineNow = false;
+
 class _FakeRepo implements MusicRepository {
+  @override
+  Future<List<PlaylistSummary>> searchPlaylists(
+    String query, {
+    List<String>? languages,
+    int limit = 20,
+  }) async => const [];
+
+
+  /// The home feed fails, as with no internet.
+  bool get offline => _offlineNow;
+
   @override
   Future<List<Track>> searchTracks(String query, {int limit = 20}) async =>
       _tracks.take(limit).toList();
@@ -117,7 +134,9 @@ class _FakeRepo implements MusicRepository {
   );
 
   @override
-  Future<HomeFeed> homeFeed(List<String> languages) async => HomeFeed(
+  Future<HomeFeed> homeFeed(List<String> languages) async => offline
+      ? throw Exception('offline')
+      : HomeFeed(
     languages: languages,
     fetchedAt: DateTime.now(),
     tracks: _tracks,
@@ -230,6 +249,10 @@ class _FakePlayer extends ChangeNotifier implements PlayerController {
   @override
   Stream<String> get errors => const Stream.empty();
   @override
+  Stream<void> get trackFinished => const Stream.empty();
+  @override
+  Stream<Duration> finePositionStream() => const Stream.empty();
+  @override
   double speed = 1.0;
   @override
   double volumeFadeFactor = 1.0;
@@ -278,6 +301,8 @@ Future<void> _pumpApp(
   required Size size,
   double textScale = 1,
   bool onboarding = false,
+  bool offline = false,
+  bool newUser = false,
 }) async {
   tester.view.devicePixelRatio = 3;
   tester.view.physicalSize = size * 3;
@@ -285,6 +310,7 @@ Future<void> _pumpApp(
   addTearDown(tester.view.reset);
   addTearDown(tester.platformDispatcher.clearAllTestValues);
 
+  _offlineNow = offline;
   SharedPreferences.setMockInitialValues({
     // Skip splash → home delay: mark onboarded; hide Phase 3 taste banner.
     'onboarded': true,
@@ -295,9 +321,11 @@ Future<void> _pumpApp(
   final library = await LibraryController.load();
   final themeMode = ThemeModeController(prefs);
   final streamQuality = StreamQualityController(prefs);
-  for (final t in _tracks.take(5)) {
-    library.addRecent(t);
-    library.toggleLike(t);
+  if (!newUser) {
+    for (final t in _tracks.take(5)) {
+      library.addRecent(t);
+      library.toggleLike(t);
+    }
   }
   final player = _FakePlayer();
 
@@ -394,6 +422,29 @@ const _sizes = {
 };
 
 void main() {
+  testWidgets('dragging the cover down closes the player', (tester) async {
+    await _pumpApp(tester, size: const Size(412, 915));
+    await _tap(tester, find.byType(MiniPlayer));
+    expect(find.byType(NowPlayingScreen), findsOneWidget);
+    await tester.dragFrom(const Offset(206, 320), const Offset(0, 450));
+    await _settle(tester);
+    expect(find.byType(NowPlayingScreen), findsNothing);
+    await _tearDown(tester);
+  });
+
+  testWidgets('Home recovers by itself when the internet returns', (
+    tester,
+  ) async {
+    await _pumpApp(tester, size: const Size(412, 915), offline: true);
+    expect(find.text("Couldn't load music"), findsOneWidget);
+
+    _offlineNow = false;
+    await tester.pump(const Duration(seconds: 90));
+    await _settle(tester);
+    expect(find.text("Couldn't load music"), findsNothing);
+    await _tearDown(tester);
+  });
+
   for (final MapEntry(key: name, value: size) in _sizes.entries) {
     for (final scale in [1.0, 2.0]) {
       testWidgets('no overflow on $name at ${scale}x text', (tester) async {
@@ -401,9 +452,43 @@ void main() {
         expect(find.text('Music from your region'), findsOneWidget);
 
         // Tabs.
-        for (final tab in ['Search', 'Library', 'Liked', 'Home']) {
+        for (final tab in ['Search', 'Library', 'Home']) {
           await _tapNav(tester, tab);
         }
+
+        // Home: the filter tabs, the language sheet and the mood sheet.
+        // 'Overview' comes last, which also brings the tiles back.
+        final filters = find
+            .descendant(
+              of: find.byType(PillTabs),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        for (final filter in ['Trending', 'For you', 'Charts', 'Overview']) {
+          final chip = find.descendant(
+            of: find.byType(DiscoverScreen),
+            matching: find.text(filter),
+          );
+          await tester.scrollUntilVisible(
+            chip,
+            filter == 'Overview' ? -80 : 80,
+            scrollable: filters,
+          );
+          await _tap(tester, chip);
+        }
+        for (final tooltip in ['Languages', 'Mood radio']) {
+          await _tap(tester, find.byTooltip(tooltip));
+          await _back(tester);
+        }
+
+        // Liked songs is no longer a tab: it opens from a Home tile.
+        await tester.ensureVisible(find.text('Liked songs').first);
+        await tester.pump();
+        unawaited(
+          tester.element(find.byType(HomeShell)).openLiked(),
+        );
+        await _settle(tester);
+        await _back(tester);
 
         // Library sub-tabs.
         await _tapNav(tester, 'Library');
@@ -485,6 +570,37 @@ void main() {
         await _tearDown(tester);
       });
     }
+
+    testWidgets('offline Home fits on $name at 2.0x text', (tester) async {
+      await _pumpApp(tester, size: size, textScale: 2, offline: true);
+      expect(find.text("Couldn't load music"), findsOneWidget);
+      // The card can be taller than the space above the bars.
+      await tester.drag(find.text('Try again'), const Offset(0, -260));
+      await _settle(tester);
+      await _tap(tester, find.text('Open songs on this phone'));
+      expect(find.byType(LibraryScreen), findsOneWidget);
+      await _tearDown(tester);
+    });
+
+    testWidgets('new listener Home fits on $name at 2.0x text', (tester) async {
+      await _pumpApp(tester, size: size, textScale: 2, newUser: true);
+      unawaited(
+        tester
+            .element(find.byType(HomeShell))
+            .read<RecommendationController>()
+            .completeTasteOnboarding(
+              const TasteProfile(
+                languages: ['hindi'],
+                artistIds: ['ar1', 'ar2'],
+                artistNames: ['A Very Long Artist Name Indeed', 'Another'],
+                genres: [],
+              ),
+            ),
+      );
+      await _settle(tester);
+      expect(find.text('Based on the artists you picked'), findsOneWidget);
+      await _tearDown(tester);
+    });
 
     testWidgets('onboarding fits on $name', (tester) async {
       await _pumpApp(tester, size: size, textScale: 2, onboarding: true);

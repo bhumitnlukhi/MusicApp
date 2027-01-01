@@ -40,6 +40,7 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
 
   static const _kFeed = 'home_feed_v1';
   static const _staleAfter = Duration(minutes: 30);
+  static const _retryAfter = Duration(seconds: 20);
 
   List<String> _languages = const [];
   String _selectedLanguageFilter = 'All';
@@ -54,6 +55,9 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
   HomeSongs? _becausePlayed;
   HomeSongs? _becauseSearched;
   bool _loading = false;
+  bool _feedFailed = false;
+  Timer? _retry;
+  int _failures = 0;
   bool _disposed = false;
   int _generation = 0;
   int _rowsToken = 0;
@@ -67,6 +71,9 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
   List<String> get languages => _languages;
   String get languageLabel => _languages.map(MusicLanguages.label).join(' · ');
   bool get loading => _loading;
+
+  /// The last try to reach the catalog failed. Saved content may still show.
+  bool get feedFailed => _feedFailed;
   DateTime? get refreshedAt => _refreshedAt;
 
   /// Goes up with every refresh, so a tab that loads its own list knows when
@@ -75,10 +82,10 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
 
   String get greeting {
     final hour = DateTime.now().hour;
-    if (hour >= 5 && hour < 12) return 'Good Morning';
-    if (hour >= 12 && hour < 17) return 'Good Afternoon';
-    if (hour >= 17 && hour < 22) return 'Good Evening';
-    return 'Late Night Vibe';
+    if (hour >= 5 && hour < 12) return 'Good morning';
+    if (hour >= 12 && hour < 17) return 'Good afternoon';
+    if (hour >= 17 && hour < 22) return 'Good evening';
+    return 'Late night';
   }
 
   String get selectedLanguageFilter => _selectedLanguageFilter;
@@ -256,7 +263,9 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
   }) async {
     try {
       final fresh = await recommendation.engine.homeFeed(langs, force: force);
-      if (stale() || fresh.isEmpty) return;
+      if (stale()) return;
+      _setFeedFailed(fresh.isEmpty);
+      if (fresh.isEmpty) return;
       _feed = fresh;
       _notify();
       final prefs = await SharedPreferences.getInstance();
@@ -264,7 +273,24 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
     } catch (e) {
       // Keep whatever is on screen (the saved feed) when offline.
       debugPrint('Home feed failed: $e');
+      if (!stale()) _setFeedFailed(true);
     }
+  }
+
+  /// After a failure, tries again by itself so Home recovers when the
+  /// connection comes back.
+  void _setFeedFailed(bool failed) {
+    _retry?.cancel();
+    if (failed) {
+      // 20 s, 40 s, 80 s, then every 160 s.
+      _retry = Timer(
+        _retryAfter * (1 << _failures.clamp(0, 3)),
+        () => unawaited(refresh(force: true)),
+      );
+    }
+    _failures = failed ? _failures + 1 : 0;
+    _feedFailed = failed;
+    _notify();
   }
 
   /// Trending, charts and albums made for the filtered language.
@@ -435,7 +461,9 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) return;
     final at = _refreshedAt;
-    if (at == null || DateTime.now().difference(at) > _staleAfter) {
+    if (at == null ||
+        _feedFailed ||
+        DateTime.now().difference(at) > _staleAfter) {
       unawaited(personalization.refreshRegion());
       unawaited(refresh(force: true));
     }
@@ -476,7 +504,8 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
       _updateArtistNames();
       _notify();
     }
-    if (_tasteKey != tasteKey) _refreshSoon();
+    // An undone block brings its songs back.
+    if (_tasteKey != tasteKey || _blockCount < blocks) _refreshSoon();
   }
 
   void _refreshSoon() {
@@ -535,6 +564,7 @@ class HomeController extends ChangeNotifier with WidgetsBindingObserver {
   void dispose() {
     _disposed = true;
     _refreshDebounce?.cancel();
+    _retry?.cancel();
     recommendation.removeListener(_onRecommendation);
     WidgetsBinding.instance.removeObserver(this);
     personalization.removeListener(_onLanguageSettings);

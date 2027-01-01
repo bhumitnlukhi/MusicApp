@@ -14,6 +14,37 @@ Semver: bump **minor** for a feature wave; bump **patch** (e.g. 1.4.1) only for 
 
 ---
 
+# Unreleased (version number not decided yet)
+
+**Status:** In the working tree on branch `version-1.5.0`, January 2027. `pubspec.yaml` still says 1.5.0+5. Raise it before the next upload.
+
+### New look
+- Every screen redesigned in one theme from the logo, in dark and light. The "Dynamic per Tab" theme is gone. Saved choices fall back to the phone setting.
+- New splash, app icons (Android adaptive, iOS), notification icon and bundled Anek fonts.
+- Liked songs moved from the bottom bar into Library and Home.
+- Undo after removing from the queue and after "Not interested" or "Don't play this artist".
+
+### Voice requests (Android)
+- Microphone button with English and Hinglish commands. Recognition runs on the phone after a one-time download of about 71 MB. No wake phrase.
+- New permission: `RECORD_AUDIO`. New package: `sherpa_onnx`.
+
+### Fixed
+- iPhone: no song could play, because the Android equalizer was started there. iPhone: the app no longer depends on a Firebase config file to open.
+- Onboarding saved only the first chosen artist.
+- Queue error after swiping away a second copy of the current song.
+- Backup lost or doubled data. "End of song" timer stopped too late. Cached lyrics showed lines twice. Lower-bitrate retry could get stuck.
+- Android build failed on the Kotlin version check.
+- Home had no offline message. It now shows one and recovers by itself.
+
+### Search and autoplay
+- Different songs with one title are no longer hidden under each other. Very low-play songs no longer win. Era searches use the catalog's own playlists.
+- Autoplay stays closer to the first song, and one singer no longer fills the list.
+
+### Privacy text
+- The policy in the app and in `docs/` now names Firebase Analytics, Crashlytics, the music and lyrics services, and the microphone use. It needs a legal review before release.
+
+---
+
 # Melofy v1.5.0 Release Notes
 
 **Release Date:** December 2026  

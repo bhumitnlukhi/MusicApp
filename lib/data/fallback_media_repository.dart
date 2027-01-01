@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import '../recommendation/similarity.dart';
+import '../search/canonical_ranker.dart';
 import '../search/text_match.dart';
 import 'models.dart';
 import 'music_repository.dart';
@@ -22,6 +22,13 @@ class FallbackMediaRepository implements MusicRepository {
       primary.homeFeed(languages);
 
   @override
+  Future<List<PlaylistSummary>> searchPlaylists(
+    String query, {
+    List<String>? languages,
+    int limit = 20,
+  }) => primary.searchPlaylists(query, languages: languages, limit: limit);
+
+  @override
   Future<List<Track>> searchTracks(String query, {int limit = 20}) async {
     final q = query.trim();
     if (q.isEmpty) return const [];
@@ -34,7 +41,7 @@ class FallbackMediaRepository implements MusicRepository {
     void addAll(Iterable<Track> tracks) {
       for (final t in tracks) {
         // Other versions of a song are already folded into the one shown.
-        if (seen.add(t.id) && !merged.any((m) => sameWork(m, t))) merged.add(t);
+        if (seen.add(t.id) && !merged.any((m) => CanonicalRanker.isVersionOf(m, t))) merged.add(t);
       }
     }
 

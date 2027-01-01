@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:dio/dio.dart';
 
 import '../search/canonical_ranker.dart';
+import '../search/query_intent.dart';
 import '../search/text_match.dart';
 import '../state/stream_quality_controller.dart';
 import 'models.dart';
@@ -242,6 +243,31 @@ class CloudMediaRepository implements MusicRepository {
       playlists: playlists,
       artists: artists,
     );
+  }
+
+  @override
+  Future<List<PlaylistSummary>> searchPlaylists(
+    String query, {
+    List<String>? languages,
+    int limit = 20,
+  }) async {
+    final res = await _request(
+      call: 'search.getPlaylistResults',
+      isAPIv4: true,
+      languages: languages,
+      queryParameters: {'q': query, 'p': 1, 'n': limit},
+    );
+    final results = res['results'];
+    if (results is! List) return const [];
+    return [
+      for (final m in results.whereType<Map>())
+        _mapPlaylistSummary({
+          ...Map<String, dynamic>.from(m),
+          'count': (m['more_info'] is Map)
+              ? m['more_info']['song_count']
+              : null,
+        }),
+    ].where((p) => p.id.isNotEmpty).toList();
   }
 
   @override
@@ -565,7 +591,8 @@ class CloudMediaRepository implements MusicRepository {
       },
     );
     final results = res['results'];
-    if (results is! List) return const [];
+    // Typed: a const [] here is a List<Never>, and merging into it throws.
+    if (results is! List) return <T>[];
     return [
       for (final item in results.whereType<Map<String, dynamic>>())
         ?map(item),
@@ -691,6 +718,13 @@ class CloudMediaRepository implements MusicRepository {
       _cached('tracks:$query:$limit', () async {
         final q = query.trim();
         if (q.isEmpty) return const [];
+        final intent = QueryIntent.classify(q);
+        if (intent.era != null) {
+          final songs = await _eraSongs(intent, limit);
+          if (songs.length >= 5) {
+            return _sortAndRankTracks(songs, q).take(limit).toList();
+          }
+        }
         // Versions of one song fold into a single result, so ask for more
         // than the screen needs.
         final size = math.max(limit, 40);
@@ -701,13 +735,14 @@ class CloudMediaRepository implements MusicRepository {
           limit: size,
           map: _mapTrack,
         );
-        final tracks = await _searchWide<Track>(
+        final found = await _searchWide<Track>(
           q,
           enough: 5,
           search: (text) => page(text, 1),
           suggested: (found) => found.songs,
           keyOf: (t) => t.id,
         );
+        final tracks = await _betterMatches(q, found, (text) => page(text, 1));
         var ranked = _sortAndRankTracks(tracks, q);
 
         // A big hit can fill the whole first page with its own versions.
@@ -725,6 +760,186 @@ class CloudMediaRepository implements MusicRepository {
         }
         return ranked.take(limit).toList();
       });
+
+  /// What a playlist title says when it is for one mood.
+  static const _playlistMoods = <String, Set<String>>{
+    'romantic': {'romantic', 'romance', 'love'},
+    'love': {'romantic', 'romance', 'love'},
+    'sad': {'sad', 'emotional', 'heartbreak'},
+    'party': {'party', 'dance'},
+    'dance': {'party', 'dance'},
+    'devotional': {'devotional', 'bhakti', 'bhajan'},
+    'bhajan': {'devotional', 'bhakti', 'bhajan'},
+    'lofi': {'lofi', 'lo'},
+    'chill': {'chill', 'lofi', 'lo'},
+  };
+
+  static const _playlistLanguages = {
+    'hindi', 'english', 'punjabi', 'tamil', 'telugu', 'gujarati', //
+    'marathi', 'bengali', 'kannada', 'malayalam',
+  };
+
+  /// Songs of the era in "90s hindi songs", from the catalog's own playlists.
+  /// The year on a song is often the year of a reissue, so a text search
+  /// cannot tell when it came out. Empty when no playlist fits.
+  Future<List<Track>> _eraSongs(QueryIntent intent, int limit) async {
+    final era = intent.era!;
+    final language = intent.targetLanguage ?? 'hindi';
+    final mood = intent.moodKeyword;
+    // "1990s" is also written "90s".
+    final names = era == 'old'
+        ? const {'old', 'retro'}
+        : {era, if (era.startsWith('19')) era.substring(2)};
+    final moodNames = _playlistMoods[mood] ?? {?mood};
+    final anyMood = {for (final m in _playlistMoods.values) ...m};
+
+    try {
+      final wanted = [
+        if (era == 'old' || mood == null) era else names.last,
+        // Decade playlists say "Romance" for both words.
+        if (mood != null) mood == 'romantic' || mood == 'love' ? 'romance' : mood,
+        language,
+      ].join(' ');
+      final res = await _request(
+        call: 'search.getPlaylistResults',
+        isAPIv4: true,
+        languages: [language],
+        queryParameters: {'q': wanted, 'p': 1, 'n': 20},
+      );
+      final results = res['results'];
+      if (results is! List) return const [];
+      bool fits(PlaylistSummary list) {
+        final words = foldWords(list.title.replaceAll(RegExp("['\u2019]"), ''));
+        if (!words.any(names.contains)) return false;
+        if (words.any((w) => w == 'remix' || w == 'reimagined')) return false;
+        final other = words.where(_playlistLanguages.contains);
+        if (other.isNotEmpty && !other.contains(language)) return false;
+        return mood == null
+            ? !words.any(anyMood.contains)
+            : words.any(moodNames.contains);
+      }
+
+      bool named(PlaylistSummary list) =>
+          foldWords(list.title).contains(language);
+      final lists = [
+        for (final m in results.whereType<Map>())
+          _mapPlaylistSummary({
+            ...Map<String, dynamic>.from(m),
+            'count': (m['more_info'] is Map)
+                ? m['more_info']['song_count']
+                : null,
+          }),
+      ].where(fits).toList()
+        ..sort((a, b) {
+          final own = (named(b) ? 1 : 0) - (named(a) ? 1 : 0);
+          return own != 0 ? own : (b.count ?? 0) - (a.count ?? 0);
+        });
+
+      final seen = <String>{};
+      final songs = <Track>[];
+      // A short playlist is topped up from the next one.
+      for (final list in lists.take(2)) {
+        final details = await catalogPlaylist(list.id, languages: [language]);
+        songs.addAll(
+          details.tracks.where(
+            (t) =>
+                (t.language ?? language).toLowerCase() == language &&
+                seen.add(t.id),
+          ),
+        );
+        if (songs.length >= limit) break;
+      }
+      return songs;
+    } catch (e) {
+      // The ordinary search still answers.
+      debugPrint('Era playlists failed: $e');
+      return const [];
+    }
+  }
+
+  static const _wellPlayed = 1000000;
+
+  static const _trailingParticles = {
+    'ka', 'ke', 'ki', 'ko', 'se', 'hai', 'ho', 'na', 're', 'me', 'mein', //
+  };
+
+  /// [found] plus what a better wording of [query] turns up: the singer in
+  /// "arijit ke sad songs", and, when nothing found is much played, a
+  /// corrected spelling or a lyric line without its last joining word.
+  Future<List<Track>> _betterMatches(
+    String query,
+    List<Track> found,
+    Future<List<Track>> Function(String text) search,
+  ) async {
+    final intent = QueryIntent.classify(query);
+    final also = <String>[];
+    // Searched without its last joining word, a line turns into loose words,
+    // so only songs whose title still holds most of the line count from it.
+    String? shortened;
+    if (intent.subject != null) {
+      also.add('${intent.subject} ${intent.moodKeyword}');
+    } else if (!intent.isDescriptive &&
+        intent.isLatin &&
+        found.isNotEmpty &&
+        found.every((t) => (t.playCount ?? 0) < _wellPlayed)) {
+      final words = foldWords(query);
+      if (words.length >= 4 && _trailingParticles.contains(words.last)) {
+        shortened = words.sublist(0, words.length - 1).join(' ');
+        also.add(shortened);
+      }
+      // "kaise hua kaise hua" is the song "Kaise Hua".
+      final half = words.length ~/ 2;
+      if (words.length.isEven &&
+          half >= 2 &&
+          words.take(half).join(' ') == words.skip(half).join(' ')) {
+        also.add(words.take(half).join(' '));
+      }
+      final spelled = await _respelled(intent.cleanedQuery);
+      if (spelled != null) also.add(spelled);
+    }
+    if (also.isEmpty) return found;
+
+    final ids = {for (final t in found) t.id};
+    final merged = [...found];
+    for (final text in also) {
+      try {
+        merged.addAll(
+          (await search(text)).where(
+            (t) =>
+                (text != shortened ||
+                    wordCoverage(
+                          foldWords(query),
+                          foldWords(CanonicalRanker.cleanTrackTitle(t.title)),
+                        ) >=
+                        0.75) &&
+                ids.add(t.id),
+          ),
+        );
+      } catch (_) {
+        // The first results are a complete answer on their own.
+      }
+    }
+    return merged;
+  }
+
+  /// A catalog title that is [query] spelled a little differently, or null.
+  Future<String?> _respelled(String query) async {
+    try {
+      final albums = await searchAlbums(query, limit: 10);
+      final suggestions = await searchSuggest(query);
+      for (final title in [
+        for (final a in albums) a.title,
+        for (final a in suggestions.albums) a.title,
+        for (final t in suggestions.songs) t.title,
+      ]) {
+        final clean = foldText(CanonicalRanker.cleanTrackTitle(title));
+        if (clean != query && closeMatch(clean, query)) return clean;
+      }
+    } catch (_) {
+      // Only a hint.
+    }
+    return null;
+  }
 
   @override
   Future<List<ArtistSummary>> searchArtists(String query, {int limit = 10}) =>

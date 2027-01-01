@@ -3,6 +3,7 @@ package com.bestminders.melofy
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.view.View
@@ -11,33 +12,26 @@ import android.widget.RemoteViews
 class MusicWidgetProvider : AppWidgetProvider() {
 
     companion object {
-        const val ACTION_UPDATE_PLAYBACK = "com.bestminders.music_app.ACTION_UPDATE_PLAYBACK"
-        const val EXTRA_IS_PLAYING = "is_playing"
         var isPlaying = false
+        // Unknown until the first report, so a stale widget is redrawn once.
+        private var reported: Boolean? = null
 
         fun updatePlaybackState(context: Context, playing: Boolean) {
+            // Dart reports every player state change, redraw only on a switch.
+            if (reported == playing) return
+            reported = playing
             isPlaying = playing
-            MusicWidgetService.updatePlayback(context, playing)
+            val manager = AppWidgetManager.getInstance(context)
+            val ids = manager.getAppWidgetIds(
+                ComponentName(context, MusicWidgetProvider::class.java)
+            )
+            MusicWidgetProvider().onUpdate(context, manager, ids)
         }
     }
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         for (appWidgetId in appWidgetIds) {
             updateWidget(context, appWidgetManager, appWidgetId, playing = isPlaying)
-        }
-        if (isPlaying) {
-            MusicWidgetService.updatePlayback(context, true)
-        }
-    }
-
-    override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        if (intent.action == ACTION_UPDATE_PLAYBACK ||
-            intent.action == AppWidgetManager.ACTION_APPWIDGET_UPDATE) {
-            if (intent.hasExtra(EXTRA_IS_PLAYING)) {
-                isPlaying = intent.getBooleanExtra(EXTRA_IS_PLAYING, false)
-            }
-            MusicWidgetService.updatePlayback(context, isPlaying)
         }
     }
 
@@ -49,7 +43,7 @@ class MusicWidgetProvider : AppWidgetProvider() {
             if (playing) View.VISIBLE else View.GONE
         )
         if (playing) {
-            views.setImageViewResource(R.id.widget_waves, R.drawable.ic_widget_equalizer_frame1)
+            views.setImageViewResource(R.id.widget_waves, R.drawable.ic_widget_playing)
         }
 
         val intent = Intent(context, MainActivity::class.java).apply {
@@ -63,10 +57,5 @@ class MusicWidgetProvider : AppWidgetProvider() {
         )
         views.setOnClickPendingIntent(R.id.widget_container, pendingIntent)
         appWidgetManager.updateAppWidget(appWidgetId, views)
-    }
-
-    override fun onDisabled(context: Context) {
-        super.onDisabled(context)
-        MusicWidgetService.updatePlayback(context, false)
     }
 }

@@ -6,7 +6,28 @@ import '../../personalization/languages.dart';
 import '../../personalization/location_source.dart';
 import '../../personalization/personalization_controller.dart';
 import '../widgets/common.dart';
-import '../widgets/motion.dart';
+import '../widgets/glass.dart';
+import 'settings_screen.dart';
+
+/// Each language written in its own script.
+const _nativeNames = <String, String>{
+  'hindi': 'हिन्दी',
+  'english': 'English',
+  'punjabi': 'ਪੰਜਾਬੀ',
+  'gujarati': 'ગુજરાતી',
+  'marathi': 'मराठी',
+  'bengali': 'বাংলা',
+  'tamil': 'தமிழ்',
+  'telugu': 'తెలుగు',
+  'kannada': 'ಕನ್ನಡ',
+  'malayalam': 'മലയാളം',
+  'bhojpuri': 'भोजपुरी',
+  'haryanvi': 'हरियाणवी',
+  'rajasthani': 'राजस्थानी',
+  'odia': 'ଓଡ଼ିଆ',
+  'assamese': 'অসমীয়া',
+  'urdu': 'اردو',
+};
 
 /// Which languages Home, For You, and autoplay favor, and why.
 class LanguageScreen extends StatelessWidget {
@@ -14,156 +35,94 @@ class LanguageScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    final settings = context.watch<PersonalizationController>();
-    final manual = settings.manualLanguages;
+    return SettingsPage(
+      title: 'Music languages',
+      builder: (context) {
+        final p = context.palette;
+        final settings = context.watch<PersonalizationController>();
+        final manual = settings.manualLanguages;
 
-    return ThemedScreen(
-      dark: p.isDark,
-      child: Scaffold(
-        body: SafeArea(
-          bottom: false,
-          child: CustomScrollView(
-            physics: const BouncingScrollPhysics(),
-            slivers: [
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                  child: Row(
-                    children: [
-                      IconBtn(
-                        Icons.arrow_back_rounded,
-                        tooltip: 'Back',
-                        onTap: () => Navigator.of(context).maybePop(),
+        return [
+          Text(
+            'Home, For You and autoplay follow these. On automatic, they come '
+            'from what you play, your phone languages and, if you allow it, '
+            'your region.',
+            style: AppText.ui(15, color: p.muted),
+          ),
+          const SizedBox(height: 16),
+          SettingsNote(
+            icon: Icons.translate_rounded,
+            iconColor: p.accentText,
+            title: 'Using now',
+            text: settings.summary,
+          ),
+          const SizedBox(height: 16),
+          Text(
+            manual.isEmpty ? 'Pick up to 3' : '${manual.length} of 3 picked',
+            style: AppText.ui(16, weight: FontWeight.w600, color: p.muted),
+          ),
+          const SizedBox(height: 8),
+          _Tile(
+            title: 'Automatic',
+            selected: manual.isEmpty,
+            onTap: () => settings.setManualLanguages(const []),
+          ),
+          const SizedBox(height: 8),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              // One column when large text would not fit in two.
+              final scale = MediaQuery.textScalerOf(context).scale(1);
+              final columns = (constraints.maxWidth / (140 * scale))
+                  .floor()
+                  .clamp(1, 4);
+              final width =
+                  (constraints.maxWidth - 8 * (columns - 1)) / columns;
+              return Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final language in MusicLanguages.supported)
+                    SizedBox(
+                      width: width,
+                      child: _Tile(
+                        title:
+                            _nativeNames[language] ??
+                            MusicLanguages.label(language),
+                        subtitle: MusicLanguages.label(language),
+                        selected: manual.contains(language),
+                        onTap: () =>
+                            _toggle(context, settings, manual, language),
                       ),
-                      const SizedBox(width: 8),
-                      const Expanded(child: ScreenLabel('PERSONALIZATION')),
-                    ],
-                  ),
-                ),
-              ),
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  child: Entrance(
-                    offset: 16,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const DisplayTitle('MUSIC LANGUAGES', size: 32),
-                        const SizedBox(height: 8),
-                        Text(
-                          'Home, For You and autoplay follow these. Left on '
-                          'automatic, they come from what you play, your '
-                          'device languages and, if you allow it, your region.',
-                          style: AppText.ui(13.5, color: p.muted, height: 1.5),
-                        ),
-                        const SizedBox(height: 16),
-                        _Panel(
-                          child: Row(
-                            children: [
-                              Icon(Icons.translate_rounded, color: p.accent),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Text(
-                                  settings.summary,
-                                  style: AppText.ui(
-                                    14,
-                                    weight: FontWeight.w600,
-                                    color: p.fg,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 20),
-                        Text(
-                          manual.isEmpty
-                              ? 'Automatic'
-                              : 'Your picks (${manual.length}/3)',
-                          style: AppText.ui(
-                            12,
-                            weight: FontWeight.w600,
-                            color: p.muted,
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            _LanguageChip(
-                              label: 'Automatic',
-                              selected: manual.isEmpty,
-                              onTap: () =>
-                                  settings.setManualLanguages(const []),
-                            ),
-                            for (final language in MusicLanguages.supported)
-                              _LanguageChip(
-                                label: MusicLanguages.label(language),
-                                selected: manual.contains(language),
-                                onTap: () => _toggle(
-                                  context,
-                                  settings,
-                                  manual,
-                                  language,
-                                ),
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 24),
-                        _Panel(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Material(
-                                type: MaterialType.transparency,
-                                child: SwitchListTile(
-                                  contentPadding: EdgeInsets.zero,
-                                  title: Text(
-                                    'Use my region',
-                                    style: AppText.ui(14, color: p.fg),
-                                  ),
-                                  subtitle: Text(
-                                    settings.useRegion
-                                        ? (settings.region == null
-                                              ? 'No region found for your location.'
-                                              : 'Detected: ${settings.region!.name}')
-                                        : 'Add your state\'s language, like '
-                                              'Gujarati in Gujarat.',
-                                    style: AppText.ui(12, color: p.muted),
-                                  ),
-                                  value: settings.useRegion,
-                                  onChanged: (on) =>
-                                      _toggleRegion(context, settings, on),
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                'Your approximate location is turned into a '
-                                'state name on this device, once. The '
-                                'coordinates are never saved or sent. Only the '
-                                'language names reach the music service.',
-                                style: AppText.ui(
-                                  11.5,
-                                  color: p.muted,
-                                  height: 1.45,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 32),
-                      ],
                     ),
-                  ),
-                ),
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: 16),
+          SettingsGroup(
+            children: [
+              SettingsSwitchRow(
+                title: 'Use my region',
+                help: settings.useRegion
+                    ? (settings.region == null
+                          ? 'No region found for your location'
+                          : 'Found ${settings.region!.name}')
+                    : "Adds your state's language, like Gujarati in Gujarat",
+                value: settings.useRegion,
+                onChanged: (on) => _toggleRegion(context, settings, on),
               ),
             ],
           ),
-        ),
-      ),
+          const SizedBox(height: 12),
+          const SettingsNote(
+            icon: Icons.location_on_outlined,
+            text:
+                'Your approximate location is turned into a state name on '
+                'this phone. Melofy does not save or send the coordinates. '
+                'Only the language names are sent to the music service.',
+          ),
+        ];
+      },
     );
   }
 
@@ -202,59 +161,54 @@ class LanguageScreen extends StatelessWidget {
   }
 }
 
-class _Panel extends StatelessWidget {
-  const _Panel({required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-      decoration: BoxDecoration(
-        color: p.surface,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: p.border),
-      ),
-      child: child,
-    );
-  }
-}
-
-class _LanguageChip extends StatelessWidget {
-  const _LanguageChip({
-    required this.label,
+class _Tile extends StatelessWidget {
+  const _Tile({
+    required this.title,
     required this.selected,
     required this.onTap,
+    this.subtitle,
   });
 
-  final String label;
+  final String title;
+  final String? subtitle;
   final bool selected;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return Pressable(
-      onTap: onTap,
-      scale: 0.95,
-      tilt: 0,
-      child: AnimatedContainer(
-        duration: Motion.fast,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        decoration: BoxDecoration(
-          color: selected ? p.accent : p.surface,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: selected ? p.accent : p.border),
-        ),
-        child: Text(
-          label,
-          style: AppText.ui(
-            12.5,
-            weight: FontWeight.w600,
-            color: selected ? AppColors.ink : p.fg,
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: GlassCard(
+        selected: selected,
+        onTap: onTap,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: AppText.ui(
+                        16,
+                        weight: FontWeight.w600,
+                        color: p.fg,
+                      ),
+                    ),
+                    if (subtitle != null)
+                      Text(subtitle!, style: AppText.ui(13, color: p.muted)),
+                  ],
+                ),
+              ),
+              if (selected)
+                Icon(Icons.check_circle_outline_rounded, color: p.accentText),
+            ],
           ),
         ),
       ),

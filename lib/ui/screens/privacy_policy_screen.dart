@@ -2,771 +2,221 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/theme/app_theme.dart';
+import '../../core/utils/backup_service.dart';
+import '../navigation.dart';
 import '../widgets/common.dart';
-import '../widgets/motion.dart';
 import 'settings_screen.dart';
 
-/// In-app Privacy Policy screen matching the legal web policy layout.
-/// Features prominent boxed cards, section badges, and clear disclosures
-/// compliant with Google Play Store standards.
+const _email = 'bestminders@gmail.com';
+
+/// The policy text. Keep it in step with privacy-policy.html and
+/// docs/privacy-policy.html, and with what the code really does.
+const _sections = <({String title, List<String> text})>[
+  (
+    title: 'What stays on your phone',
+    text: [
+      'Liked songs, playlists, saved albums, followed artists, recently '
+          'played and recent searches.',
+      'Listening history used for suggestions, taste quiz answers, hidden '
+          'artists and songs, your settings, and saved lyrics and cover art.',
+      'Melofy has no accounts and does not upload this library to a server '
+          'of its own. If Android backup is on for your phone, Android may '
+          'include app data in your backup.',
+    ],
+  ),
+  (
+    title: 'Usage and crash data',
+    text: [
+      'The Android app uses two Google Firebase services. Google processes '
+          'this data.',
+      'Firebase Analytics records how the app is used, such as first open '
+          'and sessions, with your phone model, Android version, app version, '
+          'language, a general area estimated from your IP address, and an '
+          'app instance ID. It may also collect your Android advertising ID.',
+      'Firebase Crashlytics sends crash and error reports: where the app '
+          'failed, your phone model and system version, the state of the app '
+          'and an installation ID. An error message can include technical '
+          'details, such as a web address the app was loading, which may '
+          'contain search words.',
+      'Melofy does not add your name or email to this data. There is no '
+          'switch in the app to turn these two services off.',
+    ],
+  ),
+  (
+    title: 'Music, covers and lyrics',
+    text: [
+      'To search and play music, Melofy contacts an outside music catalog '
+          'service. It sends your search words, the languages you listen to, '
+          'and song or artist details used to build suggestions and radio. '
+          'Audio and cover pictures load from its servers.',
+      'Lyrics come from LRCLIB, with lyrics.ovh as a backup. They receive the '
+          'song title, artist and length. This includes songs from files on '
+          'your phone when lyrics are loaded for them. Words you search may '
+          'also be sent to LRCLIB to find songs by their lyrics.',
+      'Like any internet service, these receive your IP address and basic '
+          'connection details, and their own privacy terms apply. Your audio '
+          'files are not uploaded.',
+    ],
+  ),
+  (
+    title: 'Location',
+    text: [
+      'Off unless you turn on "Use my region" in Music languages. Melofy then '
+          'reads your approximate location and works out your state on the '
+          'phone.',
+      'Melofy does not save or send the coordinates. It keeps the state name '
+          'and its languages, and sends the language names to the music '
+          'service. Analytics separately estimates a general area from your '
+          'IP address.',
+    ],
+  ),
+  (
+    title: 'Voice (optional)',
+    text: [
+      'Only on Android, and only if you set it up. The microphone is used '
+          'only while the voice sheet is listening.',
+      'Your speech is turned into text on your phone. No recording is kept or '
+          'sent. The song or artist name Melofy understood goes to the music '
+          'catalog as a search, like when you type.',
+      'Setting up voice downloads the speech model once from Hugging Face '
+          '(huggingface.co and its download servers). Like any internet '
+          'service, it receives your IP address and basic connection details.',
+      'Melofy also refreshes a list of popular song names about once a week, '
+          'a few MB, from the music catalog. Removing voice data deletes it.',
+    ],
+  ),
+  (
+    title: 'Permissions',
+    text: [
+      'Internet and network state: streaming, lyrics, usage and crash data.',
+      'Background playback, wake lock and notifications: keep music playing '
+          'and show playback controls.',
+      'Approximate location: only for "Use my region".',
+      'Music and audio files: find and play songs already on your phone.',
+      'Microphone: only for voice, asked only after you set it up.',
+      'Advertising ID: added by Google\'s analytics library.',
+      'Melofy does not ask for the camera or contacts.',
+    ],
+  ),
+  (
+    title: 'Your choices',
+    text: [
+      'In Settings you can turn off personal picks, reset taste and history, '
+          'turn off region and clear saved lyrics. You can also remove voice '
+          'data there.',
+      'Clearing storage in Android settings, or uninstalling, removes the '
+          'app data from your phone. A copy in an Android backup can remain '
+          'and be restored.',
+      'A backup you copy holds your library and recent searches as plain '
+          'text. You decide where to paste it.',
+      'These steps do not remove data already sent to Google or to the '
+          'outside services. Write to us to ask about it.',
+    ],
+  ),
+  (
+    title: 'Ads and reviews',
+    text: [
+      'Melofy shows no ads and has no purchases.',
+      'If you rate the app, Google Play shows its own review window and '
+          'handles what you write there.',
+    ],
+  ),
+  (
+    title: 'Children',
+    text: [
+      'Melofy is made for a general audience. It does not ask for your name '
+          'or age. The usage and crash data above is collected from everyone '
+          'who uses the Android app.',
+    ],
+  ),
+  (
+    title: 'Copyright',
+    text: [
+      'Melofy does not own or host the music. Songs and covers come from '
+          'outside services.',
+      'If you own the rights to something you find in Melofy and want to '
+          'report it, send the track and artist details to the email below.',
+    ],
+  ),
+];
+
 class PrivacyPolicyScreen extends StatelessWidget {
   const PrivacyPolicyScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-
-    return ThemedScreen(
-      dark: p.isDark,
-      child: Scaffold(
-        body: SafeArea(
-          bottom: false,
-          child: CustomScrollView(
-            physics: const BouncingScrollPhysics(),
-            slivers: [
-              // Top Bar with Back Button
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                  child: Row(
-                    children: [
-                      IconBtn(
-                        Icons.arrow_back_rounded,
-                        tooltip: 'Back',
-                        onTap: () => Navigator.of(context).maybePop(),
-                      ),
-                      const SizedBox(width: 8),
-                      const Expanded(
-                        child: ScreenLabel('LEGAL // TRANSPARENCY'),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-
-              // Title Header
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  child: Entrance(
-                    offset: 16,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const DisplayTitle('PRIVACY POLICY', size: 36),
-                        const SizedBox(height: 8),
-                        Text(
-                          'Melofy is designed with privacy at its foundation. Listening to music shouldn\'t require surrendering your personal data.',
-                          style: AppText.ui(13.5, color: p.muted, height: 1.5),
-                        ),
-                        const SizedBox(height: 12),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: p.surface,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: p.border),
-                          ),
-                          child: Text(
-                            'Effective: December 2026 • Version 1.4.0',
-                            style: AppText.mono(11, color: p.muted),
-                          ),
-                        ),
-                        const SizedBox(height: 20),
-                        const _OpenSettingsCard(),
-                        const SizedBox(height: 20),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-
-              // 3 Core Pillars (Cards)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  child: Column(
-                    children: [
-                      _PillarTile(
-                        icon: Icons.shield_outlined,
-                        title: 'No User Accounts',
-                        desc:
-                            'Zero sign-in required. We never collect or store your name, email, phone, or identity.',
-                      ),
-                      const SizedBox(height: 10),
-                      _PillarTile(
-                        icon: Icons.phone_android_rounded,
-                        title: '100% On-Device',
-                        desc:
-                            'Playlists, favorites, and history reside strictly inside your device\'s local sandbox.',
-                      ),
-                      const SizedBox(height: 10),
-                      _PillarTile(
-                        icon: Icons.do_not_disturb_on_outlined,
-                        title: 'No Tracking SDKs',
-                        desc:
-                            'Zero behavioral advertising networks, third-party analytics, or background trackers.',
-                      ),
-                      const SizedBox(height: 24),
-                    ],
-                  ),
-                ),
-              ),
-
-              // Sections as Distinct Boxed Cards
-              SliverPadding(
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                sliver: SliverList(
-                  delegate: SliverChildListDelegate([
-                    // Section 01
-                    _SectionCard(
-                      index: '01',
-                      title: 'Information We Do Not Collect',
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Melofy does not operate user accounts, cloud databases, or tracking infrastructure. We do not collect, monetize, or transmit:',
-                            style: AppText.ui(
-                              13.5,
-                              color: p.fg.withValues(alpha: 0.9),
-                              height: 1.5,
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          _BulletPoint(
-                            title: 'Personal Identifiers',
-                            desc:
-                                'No names, email addresses, phone numbers, or account IDs.',
-                          ),
-                          _BulletPoint(
-                            title: 'Financial Information',
-                            desc:
-                                'Melofy is completely free. No payment details or bank accounts.',
-                          ),
-                          _BulletPoint(
-                            title: 'Location Data',
-                            desc:
-                                'Off by default. If you opt in, an approximate location becomes a state name on this device. Coordinates are never stored or sent.',
-                          ),
-                          _BulletPoint(
-                            title: 'Sensory Hardware',
-                            desc:
-                                'No access to device camera, microphone, or motion sensors.',
-                          ),
-                          _BulletPoint(
-                            title: 'Private Files',
-                            desc:
-                                'No access to photos, contacts, SMS, or external directories.',
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Section 02
-                    _SectionCard(
-                      index: '02',
-                      title: 'Information Handled Locally',
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'All personalization runs strictly on-device without cloud synchronization:',
-                            style: AppText.ui(
-                              13.5,
-                              color: p.fg.withValues(alpha: 0.9),
-                              height: 1.5,
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          _InsetCard(
-                            title: 'Playlists & Liked Songs',
-                            desc:
-                                'Saved locally with SharedPreferences on this device. Accessible only inside Melofy and never synced to external servers.',
-                          ),
-                          const SizedBox(height: 10),
-                          _InsetCard(
-                            title: 'Cached Artwork & Media',
-                            desc:
-                                'Temporary cache buffers allow instant playback and reduce data usage. Can be cleared anytime in Android settings.',
-                          ),
-                          const SizedBox(height: 12),
-                          Text(
-                            'Permanent Data Deletion: Because data is stored only on-device, selecting "Clear Storage" in Android settings or uninstalling Melofy immediately and permanently erases 100% of your data.',
-                            style: AppText.ui(
-                              12.5,
-                              color: p.muted,
-                              height: 1.45,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Section 03
-                    _SectionCard(
-                      index: '03',
-                      title: 'Network Requests & Content',
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Melofy makes secure HTTPS requests to deliver music streaming and synchronized lyrics:',
-                            style: AppText.ui(
-                              13.5,
-                              color: p.fg.withValues(alpha: 0.9),
-                              height: 1.5,
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          _BulletPoint(
-                            title: 'Media Streaming',
-                            desc:
-                                'HTTPS requests for catalog search, metadata, and audio streams. Requests may include search text, song/artist ids, and a language preference cookie. No account identifiers are attached.',
-                          ),
-                          _BulletPoint(
-                            title: 'Lyrics (LRCLIB)',
-                            desc:
-                                'Synchronized lyrics are retrieved from LRCLIB (title + artist). If unavailable, a plain-text fallback (lyrics.ovh) may be tried. Offline copies and timing offsets stay in a local SQLite lyrics cache.',
-                          ),
-                          _BulletPoint(
-                            title: 'No Ads',
-                            desc:
-                                'No advertising SDKs, banner networks, or tracking pixels.',
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Section 04
-                    _SectionCard(
-                      index: '04',
-                      title: 'Device Permissions',
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Melofy adheres strictly to Google Play\'s Least Privilege model and requests only essential playback permissions:',
-                            style: AppText.ui(
-                              13.5,
-                              color: p.fg.withValues(alpha: 0.9),
-                              height: 1.5,
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          _PermissionRow(
-                            code: 'INTERNET',
-                            desc:
-                                'Streaming audio, album artwork, and synced lyrics over HTTPS.',
-                          ),
-                          _PermissionRow(
-                            code: 'FOREGROUND_SERVICE_MEDIA_PLAYBACK',
-                            desc:
-                                'Background audio playback when screen is locked or app is minimized (Android 14+).',
-                          ),
-                          _PermissionRow(
-                            code: 'WAKE_LOCK',
-                            desc:
-                                'Prevents CPU sleep while decoding active audio streams.',
-                          ),
-                          _PermissionRow(
-                            code: 'POST_NOTIFICATIONS',
-                            desc:
-                                'Shows lock screen and notification tray media player controls (Android 13+).',
-                          ),
-                          _PermissionRow(
-                            code: 'READ_MEDIA_AUDIO / STORAGE',
-                            desc:
-                                'Discovers and plays local audio files stored on device storage for offline playback. Files are never uploaded or copied.',
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Section 05
-                    _SectionCard(
-                      index: '05',
-                      title: 'Content Aggregation & DMCA',
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Melofy functions strictly as an audio player client and indexing interface. Melofy does not own, host, produce, or upload media files to any remote server.',
-                            style: AppText.ui(
-                              13.5,
-                              color: p.fg.withValues(alpha: 0.9),
-                              height: 1.5,
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                          _InsetCard(
-                            title: 'DMCA Takedown Requests',
-                            desc:
-                                'We respect intellectual property rights. Copyright owners may submit formal infringement inquiries with track details to our contact address for prompt processing.',
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Section 06
-                    _SectionCard(
-                      index: '06',
-                      title: 'Data Security',
-                      child: Text(
-                        'Because Melofy does not maintain external accounts or cloud user databases, your listening history is immune to remote data breaches. All network communications use standard Transport Layer Security (HTTPS/TLS) encryption.',
-                        style: AppText.ui(
-                          13.5,
-                          color: p.fg.withValues(alpha: 0.9),
-                          height: 1.5,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Section 07
-                    _SectionCard(
-                      index: '07',
-                      title: 'Children\'s Privacy',
-                      child: Text(
-                        'Melofy does not knowingly collect personal information from children under 13 (or under 16 in the EU). Because no personal information is collected from any user, children\'s privacy is preserved by design under COPPA and GDPR.',
-                        style: AppText.ui(
-                          13.5,
-                          color: p.fg.withValues(alpha: 0.9),
-                          height: 1.5,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Section 08
-                    _SectionCard(
-                      index: '08',
-                      title: 'Contact Us',
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'For questions, feedback, or legal inquiries regarding this Privacy Policy:',
-                            style: AppText.ui(
-                              13.5,
-                              color: p.fg.withValues(alpha: 0.9),
-                              height: 1.5,
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          InkWell(
-                            borderRadius: BorderRadius.circular(12),
-                            onTap: () {
-                              Clipboard.setData(
-                                const ClipboardData(
-                                  text: 'bestminders@gmail.com',
-                                ),
-                              );
-                              showSnack(
-                                context,
-                                'Email copied: bestminders@gmail.com',
-                              );
-                            },
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                                vertical: 14,
-                              ),
-                              decoration: BoxDecoration(
-                                color: p.isDark
-                                    ? AppColors.inkBorder.withValues(alpha: 0.4)
-                                    : AppColors.paperBorder.withValues(
-                                        alpha: 0.35,
-                                      ),
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(color: p.border),
-                              ),
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    Icons.email_outlined,
-                                    color: p.accentText,
-                                    size: 20,
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          'SUPPORT & LEGAL INQUIRIES',
-                                          style: AppText.mono(
-                                            10,
-                                            color: p.muted,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          'bestminders@gmail.com',
-                                          style: AppText.ui(
-                                            14,
-                                            weight: FontWeight.w600,
-                                            color: p.fg,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  Icon(
-                                    Icons.copy_rounded,
-                                    size: 18,
-                                    color: p.muted,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 32),
-
-                    // Footer Notice
-                    Center(
-                      child: Text(
-                        '© 2026 Melofy. All rights reserved.',
-                        style: AppText.mono(11, color: p.muted),
-                      ),
-                    ),
-                    const SizedBox(height: 48),
-                  ]),
-                ),
-              ),
-            ],
+    return SettingsPage(
+      title: 'Privacy policy',
+      builder: (context) {
+        final p = context.palette;
+        final body = AppText.ui(16, color: p.muted, height: 1.5);
+        Widget heading(String text) => Padding(
+          padding: const EdgeInsets.only(top: 24, bottom: 8),
+          child: Semantics(
+            header: true,
+            child: Text(text, style: AppText.display(18, color: p.fg)),
           ),
-        ),
-      ),
-    );
-  }
-}
+        );
 
-/// Reusable Section Card matching the web boxed container styling
-class _SectionCard extends StatelessWidget {
-  const _SectionCard({
-    required this.index,
-    required this.title,
-    required this.child,
-  });
-
-  final String index;
-  final String title;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-
-    return Container(
-      decoration: BoxDecoration(
-        color: p.surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: p.border),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: p.isDark ? 0.25 : 0.04),
-            blurRadius: 10,
-            offset: const Offset(0, 3),
-          ),
-        ],
-      ),
-      padding: const EdgeInsets.all(20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: p.isDark
-                      ? AppColors.inkBorder
-                      : AppColors.paperBorder.withValues(alpha: 0.5),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  index,
-                  style: AppText.ui(
-                    12,
-                    weight: FontWeight.w700,
-                    color: p.accentText,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  title,
-                  style: AppText.ui(15, weight: FontWeight.w700, color: p.fg),
-                ),
-              ),
-            ],
+        return [
+          Text(
+            'Effective: January 2027 · Version ${BackupService.version}',
+            style: AppText.ui(14, color: p.muted),
           ),
           const SizedBox(height: 12),
-          Divider(height: 1, color: p.border.withValues(alpha: 0.5)),
-          const SizedBox(height: 14),
-          child,
-        ],
-      ),
-    );
-  }
-}
-
-/// Points users to Settings for personalization controls (moved out of Privacy).
-class _OpenSettingsCard extends StatelessWidget {
-  const _OpenSettingsCard();
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-    return Pressable(
-      onTap: () => Navigator.of(context).push(
-        MaterialPageRoute<void>(builder: (_) => const SettingsScreen()),
-      ),
-      child: Container(
-        width: double.infinity,
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-        decoration: BoxDecoration(
-          color: p.surface,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: p.border),
-        ),
-        child: Row(
-          children: [
-            Icon(Icons.settings_rounded, color: p.accentText, size: 20),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Personalization controls',
-                    style: AppText.ui(13, weight: FontWeight.w600, color: p.fg),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    'Languages, autoplay, and recommendation reset live in Settings.',
-                    style: AppText.ui(11.5, color: p.muted),
-                  ),
-                ],
+          const SettingsNote(
+            icon: Icons.shield_outlined,
+            title: 'In short',
+            text:
+                'No account is needed and your library stays on your phone. '
+                'To play music and show lyrics, Melofy talks to outside '
+                'services. The Android app also sends usage and crash data '
+                'to Google Firebase.',
+          ),
+          for (final (i, section) in _sections.indexed) ...[
+            heading('${i + 1}. ${section.title}'),
+            for (final paragraph in section.text)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(paragraph, style: body),
               ),
-            ),
-            Icon(Icons.chevron_right_rounded, color: p.muted),
           ],
-        ),
-      ),
+          heading('${_sections.length + 1}. Contact us'),
+          Text('Questions about this policy:', style: body),
+          const SizedBox(height: 12),
+          SettingsGroup(
+            children: [
+              SettingsRow(
+                title: _email,
+                value: 'Tap to copy',
+                trailing: Icon(Icons.copy_rounded, color: p.muted),
+                onTap: () {
+                  Clipboard.setData(const ClipboardData(text: _email));
+                  showSnack(context, 'Email copied');
+                },
+              ),
+              SettingsRow(
+                title: 'Open Settings',
+                value: 'Personal picks, languages and reset',
+                onTap: context.openSettings,
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          const _Footer(),
+        ];
+      },
     );
   }
 }
 
-class _PillarTile extends StatelessWidget {
-  const _PillarTile({
-    required this.icon,
-    required this.title,
-    required this.desc,
-  });
-
-  final IconData icon;
-  final String title;
-  final String desc;
+class _Footer extends StatelessWidget {
+  const _Footer();
 
   @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-
-    return Container(
-      decoration: BoxDecoration(
-        color: p.surface,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: p.border),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: p.isDark ? 0.2 : 0.03),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      padding: const EdgeInsets.all(16),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 38,
-            height: 38,
-            decoration: BoxDecoration(
-              color: p.isDark
-                  ? AppColors.inkBorder
-                  : AppColors.paperBorder.withValues(alpha: 0.4),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Icon(icon, size: 20, color: p.accentText),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: AppText.ui(14, weight: FontWeight.w700, color: p.fg),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  desc,
-                  style: AppText.ui(12.5, color: p.muted, height: 1.4),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Sub-box inside a section
-class _InsetCard extends StatelessWidget {
-  const _InsetCard({required this.title, required this.desc});
-
-  final String title;
-  final String desc;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: p.isDark
-            ? AppColors.ink.withValues(alpha: 0.5)
-            : AppColors.paper.withValues(alpha: 0.6),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: p.border.withValues(alpha: 0.6)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            title,
-            style: AppText.ui(13, weight: FontWeight.w600, color: p.fg),
-          ),
-          const SizedBox(height: 4),
-          Text(desc, style: AppText.ui(12, color: p.muted, height: 1.45)),
-        ],
-      ),
-    );
-  }
-}
-
-/// Bullet Point Row
-class _BulletPoint extends StatelessWidget {
-  const _BulletPoint({required this.title, required this.desc});
-
-  final String title;
-  final String desc;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: Container(
-              width: 5,
-              height: 5,
-              decoration: BoxDecoration(
-                color: p.accentText,
-                shape: BoxShape.circle,
-              ),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: RichText(
-              text: TextSpan(
-                style: AppText.ui(13, color: p.fg, height: 1.45),
-                children: [
-                  TextSpan(
-                    text: '$title: ',
-                    style: const TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  TextSpan(
-                    text: desc,
-                    style: TextStyle(color: p.muted),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// Permission Disclosure Row
-class _PermissionRow extends StatelessWidget {
-  const _PermissionRow({required this.code, required this.desc});
-
-  final String code;
-  final String desc;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Container(
-        padding: const EdgeInsets.all(10),
-        decoration: BoxDecoration(
-          color: p.isDark
-              ? AppColors.ink.withValues(alpha: 0.4)
-              : AppColors.paper.withValues(alpha: 0.5),
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: p.border.withValues(alpha: 0.5)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: p.isDark ? AppColors.inkSurface : AppColors.paperBorder,
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: Text(
-                code,
-                style: AppText.mono(10.5, weight: FontWeight.w600, color: p.fg),
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(desc, style: AppText.ui(12, color: p.muted, height: 1.4)),
-          ],
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => Text(
+    '© 2026 Melofy. All rights reserved.',
+    textAlign: TextAlign.center,
+    style: AppText.ui(13, color: context.palette.muted),
+  );
 }

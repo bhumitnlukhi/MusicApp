@@ -165,24 +165,83 @@ class SearchAssembler {
     List<ArtistSummary> artists,
     List<AlbumSummary> albums,
   ) {
-    final wanted = intent.cleanedQuery;
     String titleOf(Track t) =>
         foldText(CanonicalRanker.cleanTrackTitle(t.title));
 
     final artist = _artistFor(intent, tracks, artists, titleOf);
     if (artist != null) return TopResult.artist(artist);
 
-    // A film or album by name, unless a song by that name leads.
-    if (tracks.isEmpty || !titleOf(tracks.first).startsWith(wanted)) {
-      for (final album in albums) {
-        if (foldText(album.title) == wanted) return TopResult.album(album);
-      }
-    }
+    final film = _albumFor(intent, tracks, albums, titleOf);
+    if (film != null) return TopResult.album(film);
 
     if (tracks.isNotEmpty) return TopResult.track(tracks.first);
     if (artists.isNotEmpty) return TopResult.artist(artists.first);
     if (albums.isNotEmpty) return TopResult.album(albums.first);
     return null;
+  }
+
+  /// The film or album this query names, when it is meant more than any song.
+  static AlbumSummary? _albumFor(
+    QueryIntent intent,
+    List<Track> tracks,
+    List<AlbumSummary> albums,
+    String Function(Track) titleOf,
+  ) {
+    // A compilation that happens to be called "Old Hindi Songs" is no better
+    // than the songs of that era.
+    if (intent.era != null && tracks.isNotEmpty) return null;
+    final words = foldWords(intent.cleanedQuery);
+    final name = intent.isDescriptive
+        ? intent.cleanedQuery
+        : CanonicalRanker.namingWords(words).join(' ');
+    final named = [
+      for (final a in albums)
+        if (foldText(a.title) == name ||
+            foldText(a.title) == intent.cleanedQuery)
+          a,
+    ];
+    if (named.isEmpty) return null;
+    final first = tracks.firstOrNull;
+    if (first == null) return named.first;
+    // "jawan songs" asks for a collection.
+    if (!intent.isDescriptive &&
+        (words.contains('songs') || words.contains('gaane'))) {
+      return named.first;
+    }
+
+    int plays(Track t) => t.playCount ?? 0;
+    final title = titleOf(first);
+    final songLeads =
+        title == name ||
+        title.startsWith('$name ') ||
+        title.startsWith(intent.cleanedQuery) ||
+        // Spelled slightly differently, and clearly a hit.
+        (closeMatch(title, name) && plays(first) >= 10000000);
+    if (!songLeads) return named.first;
+
+    // The film of that name can be far bigger than a song that shares it. A
+    // film shows as songs with other titles on an album of that name.
+    final fromFilm = [
+      for (final t in tracks)
+        if (titleOf(t) != name &&
+            (CanonicalRanker.filmOf(t) ?? foldText(t.album)) == name)
+          t,
+    ];
+    if (fromFilm.length < 2 ||
+        fromFilm.contains(first) ||
+        !fromFilm.any((t) => plays(t) > 0 && plays(t) >= 2 * plays(first))) {
+      return null;
+    }
+    return named
+            .where(
+              (a) => fromFilm.any(
+                (t) => creditedNames(
+                  t,
+                ).any((n) => foldText(a.artist).contains(foldText(n))),
+              ),
+            )
+            .firstOrNull ??
+        named.first;
   }
 
   /// The artist this query names: in full ("arijit singh"), misspelled

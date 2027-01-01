@@ -64,6 +64,9 @@ class RecommendationEngine {
   /// Genres picked in the taste quiz.
   List<String> Function() genres = () => const [];
 
+  /// Languages picked in the taste quiz. Each gets a share of For You.
+  List<String> Function() chosenLanguages = () => const [];
+
   final _cache = <String, _CacheEntry>{};
   final _selectionCache = <String, _CacheEntry>{};
   final _inFlight = <String, Future<List<RankedTrack>>>{};
@@ -305,6 +308,10 @@ class RecommendationEngine {
             _hasEditionKeyword(track.title)) {
           return false;
         }
+        // A score cue or a mashup is not a next song either.
+        if (!_isCueOrMashup(seed.title) && _isCueOrMashup(track.title)) {
+          return false;
+        }
       }
       // Next-up is new songs. Anything already in listening history stays out.
       return !(radio && _isRecentHistory(track));
@@ -324,6 +331,8 @@ class RecommendationEngine {
       }
     }
 
+    var devotionalRadio = false;
+
     // Stage 2: local co-listening neighbors as candidates.
     _coOccurrenceCandidates(
       seed: seed,
@@ -333,9 +342,31 @@ class RecommendationEngine {
     );
 
     if (seed != null) {
-      await _seedCandidates(seed, artistName, pool.considerAll);
+      final devotional = await _seedCandidates(
+        seed,
+        artistName,
+        pool.considerAll,
+      );
+      devotionalRadio = radio && devotional;
     } else {
       await _tasteCandidates(profile, langs, pool.considerAll);
+    }
+
+    final share = seed == null && onlyLanguage == null && personalization
+        ? [for (final l in chosenLanguages()) l.toLowerCase()]
+        : const <String>[];
+    if (share.length > 1) {
+      // A share needs songs to fill it.
+      await Future.wait([
+        for (final l in share)
+          if (pool.candidates
+                  .where((c) => c.track.language?.toLowerCase() == l)
+                  .length <
+              limit ~/ (share.length + 1))
+            _searched('$l hits', 20).then(
+              (t) => pool.considerAll(t, 'trending', 0.5, 0.35),
+            ),
+      ]);
     }
 
     // Plain search is the fallback when the catalog endpoints gave too few.
@@ -358,6 +389,8 @@ class RecommendationEngine {
         for (var b = 0; b < pages.length; b++) {
           final source = _sourceFor(batch[b], profile, seed, artistName);
           for (final track in pages[b]) {
+            // A search for the singer also finds their film songs.
+            if (devotionalRadio && !looksDevotional(track)) continue;
             pool.consider(track, source, 0.4);
           }
         }
@@ -380,6 +413,7 @@ class RecommendationEngine {
       radio: radio,
       lessLikeArtists: lessLikeArtists(),
       unplayedShows: personalization ? unplayedShows() : const {},
+      shareLanguages: share,
     );
     rememberTracks([for (final r in ranked) r.track]);
     return ranked;
@@ -889,7 +923,16 @@ class RecommendationEngine {
     return false;
   }
 
-  Future<void> _seedCandidates(
+  /// A queue that started with a bhajan is devotional even when the title does
+  /// not say so, and then so is most of its station.
+  static bool _isDevotional(Track seed, List<Track> station) =>
+      songKind(seed) == SongKind.devotional ||
+      (songKind(seed) == SongKind.unknown &&
+          station.length >= 5 &&
+          station.where(looksDevotional).length * 2 > station.length);
+
+  /// Adds what the catalog plays after [seed]. True when that is devotional.
+  Future<bool> _seedCandidates(
     Track seed,
     String? artistName,
     void Function(List<Track>, String, double, double) add,
@@ -900,6 +943,8 @@ class RecommendationEngine {
     // drag earlier listens (and their mood) into the station.
 
     final results = await Future.wait([
+      // Radio asks for a long batch, so that the station alone can usually
+      // fill the queue.
       _safe(
         () => repository.stationTracks(
           [seed],
@@ -919,9 +964,40 @@ class RecommendationEngine {
       else
         Future.value(const <Track>[]),
     ]);
-    add(results[0], 'station', 0.95, 0.55);
-    add(results[1], 'similar', 0.9, 0.5);
-    add(results[2], 'artist', 0.7, 0.45);
+    final station = results[0];
+    // Outside the station, a title that says nothing is a film song often
+    // enough to spoil a devotional queue.
+    final devotional = _isDevotional(seed, station);
+    List<Track> fitting(List<Track> tracks) =>
+        devotional ? tracks.where(looksDevotional).toList() : tracks;
+    add(station, 'station', 0.95, 0.55);
+    add(fitting(results[1]), 'similar', 0.9, 0.5);
+    if (!_isNamesake(seed, artist, results[2])) {
+      add(fitting(results[2]), 'artist', 0.7, 0.45);
+    }
+    return devotional;
+  }
+
+  /// Artist stations are found by name, and two people can share one. The
+  /// catalog's artist id tells them apart, and so does the language.
+  static bool _isNamesake(Track seed, String artist, List<Track> station) {
+    final name = artist.trim().toLowerCase();
+    if (seed.artistId != null &&
+        ContentSimilarity.primaryArtist(seed) == name) {
+      final ids = [
+        for (final t in station)
+          if (ContentSimilarity.primaryArtist(t) == name) ?t.artistId,
+      ];
+      if (ids.isNotEmpty) return !ids.contains(seed.artistId);
+    }
+    final language = seed.language?.toLowerCase() ?? '';
+    if (language.isEmpty) return false;
+    final tagged = [
+      for (final t in station)
+        if ((t.language ?? '').isNotEmpty) t.language!.toLowerCase(),
+    ];
+    return tagged.isNotEmpty &&
+        tagged.where((l) => l == language).length * 2 < tagged.length;
   }
 
   Future<void> _tasteCandidates(
@@ -960,7 +1036,8 @@ class RecommendationEngine {
           _safe(
             () => repository.artistStation(
               _titleCase(name),
-              language: top.firstOrNull,
+              // A favourite may not sing in the first language.
+              language: langs.length > 1 ? null : top.firstOrNull,
               limit: 10,
             ),
           ).then((t) => add(t, 'taste', 0.7, 0.4)),
@@ -1135,6 +1212,13 @@ class RecommendationEngine {
 
   static bool _hasEditionKeyword(String title) =>
       _editionKeyword.hasMatch(title);
+
+  static final _cueOrMashup = RegExp(
+    r'\b(theme|bgm|background score|mashup)\b',
+    caseSensitive: false,
+  );
+
+  static bool _isCueOrMashup(String title) => _cueOrMashup.hasMatch(title);
 }
 
 /// Candidates from every source, one entry per song.

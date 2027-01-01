@@ -3,14 +3,22 @@ import 'package:flutter/foundation.dart';
 import 'package:in_app_review/in_app_review.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Manages launch count persistence and triggers official native Play Store / App Store review dialogs.
+/// Manages launch and finished song counts and triggers official native Play Store / App Store review dialogs.
 class InAppReviewController extends ChangeNotifier {
-  InAppReviewController({InAppReview? inAppReview})
-      : _inAppReview = inAppReview ?? InAppReview.instance;
+  InAppReviewController({InAppReview? inAppReview, DateTime Function()? now})
+      : _inAppReview = inAppReview ?? InAppReview.instance,
+        _now = now ?? DateTime.now;
 
   final InAppReview _inAppReview;
+  final DateTime Function() _now;
+
+  /// Never ask before this much real use.
+  static const minFinishedSongs = 10;
+  static const minAge = Duration(days: 3);
 
   static const _kLaunchCount = 'app_launch_count_v1';
+  static const _kFirstLaunch = 'app_first_launch_ms_v1';
+  static const _kFinishedSongs = 'app_review_finished_songs_v1';
   static const _kPrompted = 'app_review_prompted_v1';
   static const _kCompleted = 'app_review_completed_v1';
   static const _kNextPromptCount = 'app_review_next_prompt_v1';
@@ -27,6 +35,17 @@ class InAppReviewController extends ChangeNotifier {
   bool get completed => _completed;
   bool get shouldPrompt => _shouldPrompt;
 
+  /// Counts one song played to the end.
+  static Future<void> recordFinishedSong() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final count = prefs.getInt(_kFinishedSongs) ?? 0;
+      await prefs.setInt(_kFinishedSongs, count + 1);
+    } catch (e) {
+      debugPrint('Could not count finished song: $e');
+    }
+  }
+
   Future<void> start() async {
     _prefs = await SharedPreferences.getInstance();
     _launchCount = (_prefs!.getInt(_kLaunchCount) ?? 0) + 1;
@@ -36,7 +55,19 @@ class InAppReviewController extends ChangeNotifier {
     _completed = _prefs!.getBool(_kCompleted) ?? false;
     _nextPromptCount = _prefs!.getInt(_kNextPromptCount) ?? 2;
 
-    if (!_completed && _launchCount >= _nextPromptCount) {
+    var firstLaunch = _prefs!.getInt(_kFirstLaunch);
+    if (firstLaunch == null) {
+      firstLaunch = _now().millisecondsSinceEpoch;
+      await _prefs!.setInt(_kFirstLaunch, firstLaunch);
+    }
+    final age = _now().difference(
+      DateTime.fromMillisecondsSinceEpoch(firstLaunch),
+    );
+
+    if (!_completed &&
+        _launchCount >= _nextPromptCount &&
+        age >= minAge &&
+        (_prefs!.getInt(_kFinishedSongs) ?? 0) >= minFinishedSongs) {
       _shouldPrompt = true;
     }
     notifyListeners();

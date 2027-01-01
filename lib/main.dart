@@ -27,22 +27,24 @@ import 'state/sleep_timer_controller.dart';
 import 'state/stream_quality_controller.dart';
 import 'state/theme_mode_controller.dart';
 import 'ui/screens/splash_screen.dart';
+import 'ui/voice/voice_examples.dart';
+import 'voice/app_voice_controller.dart';
+import 'voice/sherpa_speech_engine.dart';
+import 'voice/voice_controller.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  await Firebase.initializeApp();
+  final analytics = await _startFirebase();
 
-  // Forward Flutter fatal errors to Crashlytics
-  FlutterError.onError = (errorDetails) {
-    FirebaseCrashlytics.instance.recordFlutterFatalError(errorDetails);
-  };
-
-  // Forward uncaught asynchronous errors to Crashlytics
-  PlatformDispatcher.instance.onError = (error, stack) {
-    FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
-    return true;
-  };
+  LicenseRegistry.addLicense(() async* {
+    yield LicenseEntryWithLineBreaks([
+      'Anek',
+    ], await rootBundle.loadString('assets/fonts/OFL.txt'));
+    yield const LicenseEntryWithLineBreaks([
+      'Kroko ASR speech model',
+    ], voiceModelCredit);
+  });
 
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
 
@@ -51,6 +53,7 @@ Future<void> main() async {
     androidNotificationChannelId: 'com.bestminders.music_app.audio',
     androidNotificationChannelName: 'Playback',
     androidNotificationOngoing: false,
+    androidNotificationIcon: 'drawable/ic_stat_melofy',
   );
 
   final library = await LibraryController.load();
@@ -78,9 +81,7 @@ Future<void> main() async {
         ChangeNotifierProvider.value(value: streamQuality),
         ChangeNotifierProvider.value(value: searchHistory),
         ChangeNotifierProvider.value(value: inAppReviewController),
-        Provider<MusicRepository>(
-          create: (_) => musicRepository,
-        ),
+        Provider<MusicRepository>(create: (_) => musicRepository),
         Provider<LyricsRepository>(create: (_) => LyricsRepository()),
         ChangeNotifierProvider.value(value: library),
         ChangeNotifierProvider.value(value: themeMode),
@@ -118,24 +119,68 @@ Future<void> main() async {
             personalization: context.read<PersonalizationController>(),
           )..start(),
         ),
-        ChangeNotifierProvider(
-          create: (_) => LocalAudioController(),
-        ),
+        ChangeNotifierProvider(create: (_) => LocalAudioController()),
         // New accent color for every song, taken from its album art.
         ChangeNotifierProvider(
           create: (context) =>
               AccentController(context.read<PlayerController>()),
         ),
+        // Created when a screen first asks whether voice works on this phone.
+        // The speech model is not loaded until the first request.
+        ChangeNotifierProvider<VoiceController>(
+          create: (context) => AppVoiceController(
+            engine: SherpaSpeechEngine(),
+            player: context.read<PlayerController>(),
+            library: library,
+            repository: context.read<MusicRepository>(),
+            recommendation: context.read<RecommendationController>(),
+            localAudio: context.read<LocalAudioController>(),
+          ),
+        ),
       ],
-      child: MusicApp(showOnboarding: !library.onboarded),
+      child: MusicApp(
+        showOnboarding: !library.onboarded,
+        navigatorObservers: [
+          if (analytics != null)
+            FirebaseAnalyticsObserver(analytics: analytics),
+        ],
+      ),
     ),
   );
 }
 
+/// Starts analytics and crash reports. Returns null where Firebase is not set
+/// up (iOS has no config file yet): the app must open without it.
+Future<FirebaseAnalytics?> _startFirebase() async {
+  try {
+    await Firebase.initializeApp();
+  } catch (e) {
+    debugPrint('Firebase is not available: $e');
+    return null;
+  }
+
+  // Forward Flutter fatal errors to Crashlytics
+  FlutterError.onError = (errorDetails) {
+    FirebaseCrashlytics.instance.recordFlutterFatalError(errorDetails);
+  };
+
+  // Forward uncaught asynchronous errors to Crashlytics
+  PlatformDispatcher.instance.onError = (error, stack) {
+    FirebaseCrashlytics.instance.recordError(error, stack, fatal: true);
+    return true;
+  };
+  return FirebaseAnalytics.instance;
+}
+
 class MusicApp extends StatelessWidget {
-  const MusicApp({super.key, required this.showOnboarding});
+  const MusicApp({
+    super.key,
+    required this.showOnboarding,
+    this.navigatorObservers = const [],
+  });
 
   final bool showOnboarding;
+  final List<NavigatorObserver> navigatorObservers;
 
   @override
   Widget build(BuildContext context) {
@@ -143,18 +188,13 @@ class MusicApp extends StatelessWidget {
       title: 'Melofy',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.dark,
-      navigatorObservers: [
-        FirebaseAnalyticsObserver(analytics: FirebaseAnalytics.instance),
-      ],
+      navigatorObservers: navigatorObservers,
       scrollBehavior: const _SmoothScrollBehavior(),
-      // Cap huge accessibility font sizes so fixed-height rows and cards
-      // never overflow, while still honoring the user's setting.
+      // Honor large text up to 200 percent.
       builder: (context, child) {
         final mq = MediaQuery.of(context);
         return MediaQuery(
-          data: mq.copyWith(
-            textScaler: mq.textScaler.clamp(maxScaleFactor: 1.25),
-          ),
+          data: mq.copyWith(textScaler: mq.textScaler.clamp(maxScaleFactor: 2)),
           child: child!,
         );
       },

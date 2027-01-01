@@ -29,6 +29,7 @@ class RecommendationController extends ChangeNotifier {
   }) : store = store ?? TasteStore(),
        engine = RecommendationEngine(repository: repository, library: library) {
     engine.genres = () => _tasteProfile.genres;
+    engine.chosenLanguages = () => _tasteProfile.languages;
     final settings = languageSettings;
     if (settings != null) {
       engine.languages = () => settings.languages;
@@ -308,21 +309,45 @@ class RecommendationController extends ChangeNotifier {
     _filling = true;
     try {
       final sess = player.session;
-      final seeds = sess?.radioSeeds(seed) ?? [seed];
-      final radioTracks = await radio(
-        seeds.first,
-        limit: math.max(limit + 4, 16),
-        onScreen: false,
-      );
+      // A radio session also keeps the song it started from in view, however
+      // far the queue has moved on.
+      final anchor =
+          sess != null && sess.radioMode && sess.anchor.id != seed.id
+          ? sess.anchor
+          : null;
+      // A radio session is filled from the song it started with. Filling from
+      // the current song let every refill wander a step further.
+      final home = anchor ?? seed;
+      final size = math.max(limit * 3, 36);
+      var pool = await radio(home, limit: size, onScreen: false);
       if (player.current?.id != seed.id) return;
 
       final history = library.recent;
-      final next = UpNext.pick(
-        seed: seed,
-        pool: radioTracks,
+      final dismissed = sess?.dismissed ?? const <String>{};
+      List<Track> pick(Track lead) => UpNext.pick(
+        seed: lead,
+        pool: [
+          for (final t in pool)
+            if (!dismissed.contains(t.id)) t,
+        ],
         limit: limit,
-        avoid: history,
+        avoid: [seed, ...history],
+        anchor: anchor,
       );
+      var next = pick(home);
+      // The starting song has run out of new songs. The current one helps.
+      if (anchor != null && next.length < limit * 2 ~/ 3) {
+        final more = await radio(seed, limit: size, onScreen: false);
+        if (player.current?.id != seed.id) return;
+        final have = {for (final t in pool) t.id};
+        final devotional = songKind(anchor) == SongKind.devotional;
+        pool = [
+          ...pool,
+          for (final t in more)
+            if (!have.contains(t.id) && (!devotional || looksDevotional(t))) t,
+        ];
+        next = pick(home);
+      }
 
       final radioSession = player.session?.radioMode ?? player.queue.length <= 1;
       if (radioSession) {
@@ -364,6 +389,11 @@ class RecommendationController extends ChangeNotifier {
   Future<void> unblockArtist(String artist) async {
     final key = artist.trim().toLowerCase();
     _blockedArtists.remove(key);
+    await _forgetRecent(
+      (e) =>
+          e.type == RecEventType.hideArtist &&
+          (e.artist ?? '').split(',').first.trim().toLowerCase() == key,
+    );
     await _persistBlocks();
     engine
       ..blockedArtists = _blockedArtists
@@ -373,11 +403,36 @@ class RecommendationController extends ChangeNotifier {
 
   Future<void> unblockTrack(String trackId) async {
     _blockedTracks.remove(trackId);
+    await _forgetRecent(
+      (e) => e.type == RecEventType.notInterested && e.trackId == trackId,
+    );
     await _persistBlocks();
     engine
       ..blockedTracks = _blockedTracks
       ..clearCache();
     notifyListeners();
+  }
+
+  /// How long after hiding something an unblock still counts as Undo.
+  static const _undoWindow = Duration(seconds: 15);
+
+  /// Undo takes back the dislike as well as the block. Unblocking later keeps
+  /// the history.
+  Future<void> _forgetRecent(bool Function(RecEvent event) matches) async {
+    final cutoff = DateTime.now().subtract(_undoWindow);
+    final ids = {
+      for (final e in _events)
+        if (e.at.isAfter(cutoff) && matches(e)) e.id,
+    };
+    if (ids.isEmpty) return;
+    _events.removeWhere((e) => ids.contains(e.id));
+    _pendingWrites.removeWhere((e) => ids.contains(e.id));
+    engine.ingest(_events);
+    try {
+      await store.deleteEvents(ids.toList());
+    } catch (e) {
+      debugPrint('Undo could not forget the event: $e');
+    }
   }
 
   Future<void> completeTasteOnboarding(TasteProfile profile) async {
@@ -719,6 +774,7 @@ class RecommendationController extends ChangeNotifier {
           (e) =>
               e.type == type &&
               e.trackId == id &&
+              e.artist == (track?.artist ?? artist) &&
               e.query == query &&
               e.sessionId == sessionId &&
               now.difference(e.at) < const Duration(seconds: 8),

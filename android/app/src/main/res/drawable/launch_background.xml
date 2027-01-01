@@ -3,16 +3,11 @@
      (lib/ui/screens/splash_screen.dart). Keep the two in sync. -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item>
-        <color android:color="#0E0E0E" />
+        <color android:color="@color/brand_ink" />
     </item>
-    <item android:drawable="@drawable/splash_glow" />
-    <item
-        android:width="180dp"
-        android:height="180dp"
-        android:drawable="@drawable/splash_emblem"
-        android:gravity="center" />
-    <item
-        android:height="3dp"
-        android:drawable="@drawable/splash_top_line"
-        android:gravity="top|fill_horizontal" />
+    <item>
+        <bitmap
+            android:gravity="center"
+            android:src="@drawable/splash_icon" />
+    </item>
 </layer-list>

@@ -147,6 +147,53 @@ class LibraryController extends ChangeNotifier {
     _save(_kRecent, _recent.map((t) => t.toJson()));
   }
 
+  // ---- backup --------------------------------------------------------------
+
+  /// Adds backed up items that are missing, keeping their order. What is
+  /// already here stays first, so restoring twice changes nothing.
+  void merge({
+    List<Track> liked = const [],
+    List<UserPlaylist> playlists = const [],
+    List<Track> recent = const [],
+    List<ArtistSummary> artists = const [],
+    List<AlbumSummary> albums = const [],
+  }) {
+    _liked = _union(_liked, liked, (t) => t.id);
+    _artists = _union(_artists, artists, (a) => a.id);
+    _albums = _union(_albums, albums, (a) => a.id);
+    _recent = _union(_recent, recent, (t) => t.id).take(_maxRecent).toList();
+    _playlists = _union(_playlists, playlists, (p) => p.id);
+    for (final saved in playlists) {
+      final i = _playlists.indexWhere((p) => p.id == saved.id);
+      _playlists[i] = _playlists[i].copyWith(
+        tracks: _union(_playlists[i].tracks, saved.tracks, (t) => t.id),
+      );
+    }
+    _saveIfChanged(_kLiked, _liked.map((t) => t.toJson()));
+    _saveIfChanged(_kArtists, _artists.map((a) => a.toJson()));
+    _saveIfChanged(_kAlbums, _albums.map((a) => a.toJson()));
+    _saveIfChanged(_kRecent, _recent.map((t) => t.toJson()));
+    _saveIfChanged(_kPlaylists, _playlists.map((p) => p.toJson()));
+  }
+
+  void _saveIfChanged(String key, Iterable<Map<String, dynamic>> items) {
+    final list = items.toList();
+    if (jsonEncode(list) != (_prefs.getString(key) ?? '[]')) _save(key, list);
+  }
+
+  static List<T> _union<T>(
+    List<T> current,
+    List<T> added,
+    String Function(T) id,
+  ) {
+    final seen = {for (final item in current) id(item)};
+    return [
+      ...current,
+      for (final item in added)
+        if (seen.add(id(item))) item,
+    ];
+  }
+
   // ---- persistence ---------------------------------------------------------
 
   List<T> _readList<T>(String key, T Function(Map<String, dynamic>) fromJson) {

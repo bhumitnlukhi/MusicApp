@@ -82,43 +82,42 @@ class LyricsRepository {
   }
 
   /// Full-text / snippet search against LRCLIB.
+  ///
+  /// Network and server errors are thrown, so that callers can tell them
+  /// apart from a search with no matches.
   Future<List<LyricSearchHit>> search(String query, {int limit = 20}) async {
     final q = query.trim();
     if (q.isEmpty) return const [];
-    try {
-      final res = await _dio.get<List<dynamic>>(
-        '/search',
-        queryParameters: {'q': q},
+    final res = await _dio.get<List<dynamic>>(
+      '/search',
+      queryParameters: {'q': q},
+    );
+    final hits = <LyricSearchHit>[];
+    for (final item in res.data ?? const []) {
+      if (item is! Map<String, dynamic>) continue;
+      if (item['instrumental'] == true) continue;
+      final plain = (item['plainLyrics'] as String?)?.trim();
+      final synced = (item['syncedLyrics'] as String?)?.trim();
+      final body = (synced?.isNotEmpty == true ? synced : plain) ?? '';
+      if (body.isEmpty) continue;
+      final snip = LrcParser.snippetFor(body, q);
+      hits.add(
+        LyricSearchHit(
+          id: '${item['id']}',
+          title: (item['trackName'] as String?)?.trim() ?? 'Unknown',
+          artist: (item['artistName'] as String?)?.trim() ?? 'Unknown',
+          album: (item['albumName'] as String?)?.trim() ?? '',
+          duration: Duration(seconds: (item['duration'] as num?)?.round() ?? 0),
+          snippet: snip.snippet,
+          matchLine: snip.matchLine,
+          hasSynced: synced != null && synced.isNotEmpty,
+          plainLyrics: plain,
+          syncedLyrics: synced,
+        ),
       );
-      final hits = <LyricSearchHit>[];
-      for (final item in res.data ?? const []) {
-        if (item is! Map<String, dynamic>) continue;
-        if (item['instrumental'] == true) continue;
-        final plain = (item['plainLyrics'] as String?)?.trim();
-        final synced = (item['syncedLyrics'] as String?)?.trim();
-        final body = (synced?.isNotEmpty == true ? synced : plain) ?? '';
-        if (body.isEmpty) continue;
-        final snip = LrcParser.snippetFor(body, q);
-        hits.add(
-          LyricSearchHit(
-            id: '${item['id']}',
-            title: (item['trackName'] as String?)?.trim() ?? 'Unknown',
-            artist: (item['artistName'] as String?)?.trim() ?? 'Unknown',
-            album: (item['albumName'] as String?)?.trim() ?? '',
-            duration: Duration(seconds: (item['duration'] as num?)?.round() ?? 0),
-            snippet: snip.snippet,
-            matchLine: snip.matchLine,
-            hasSynced: synced != null && synced.isNotEmpty,
-            plainLyrics: plain,
-            syncedLyrics: synced,
-          ),
-        );
-        if (hits.length >= limit) break;
-      }
-      return hits;
-    } catch (_) {
-      return const [];
+      if (hits.length >= limit) break;
     }
+    return hits;
   }
 
   /// Returns null when no lyrics exist for the track.
@@ -195,13 +194,16 @@ class LyricsRepository {
       var hasTranslation = false;
       final translation = cached.translationText?.trim();
       if (translation != null && translation.isNotEmpty) {
-        lines = LrcParser.attachTranslation(lines, translation);
-        hasTranslation = lines.any((l) => l.translation != null);
+        if (!_sameBody(lines, LrcParser.parsePlain(translation))) {
+          lines = LrcParser.attachTranslation(lines, translation);
+          hasTranslation = lines.any((l) => l.translation != null);
+        }
       } else {
         final plain = cached.plainText?.trim();
         if (plain != null && plain.isNotEmpty) {
           final plainLines = LrcParser.parsePlain(plain);
-          if (plainLines.length == lines.length) {
+          if (plainLines.length == lines.length &&
+              !_sameBody(lines, plainLines)) {
             lines = LrcParser.attachTranslation(lines, plain);
             hasTranslation = true;
           }

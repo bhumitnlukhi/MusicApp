@@ -17,11 +17,69 @@ class CanonicalRanker {
   );
 
   /// Words people add to a search that are not part of any title.
-  static const _searchFillers = {'song', 'songs', 'by', 'from', 'official', 'video', 'audio'};
+  static const _searchFillers = {
+    ...QueryIntent.songWords,
+    'by',
+    'from',
+    'official',
+    'video',
+    'audio',
+  };
+
+  static final _guestCredit = RegExp(
+    r'[\(\[](feat|ft|featuring|with)\b[^\)\]]*[\)\]]',
+    caseSensitive: false,
+  );
+
+  static final _filmTag = RegExp(
+    r'\(from\s+"?([^"\)]+)',
+    caseSensitive: false,
+  );
+
+  /// The film in `(From "Movie")`, folded, or null.
+  static String? filmOf(Track track) {
+    final name = _filmTag.firstMatch(track.title)?.group(1);
+    return name == null ? null : foldText(name);
+  }
+
+  /// [words] without the ones that ask for songs instead of naming them.
+  static List<String> namingWords(Iterable<String> words) {
+    final sentence = words.any(
+      (w) => QueryIntent.songWords.contains(w) || w.startsWith('wal'),
+    );
+    return [
+      for (final w in words)
+        if (!_searchFillers.contains(w) &&
+            !(sentence && QueryIntent.particles.contains(w)))
+          w,
+    ];
+  }
+
+  /// Whether [other] is another release of [canonical]. The same title by
+  /// unrelated singers is two songs, unless one is marked as a cover or remix,
+  /// or the title is a traditional work anyone may sing ("Hanuman Chalisa").
+  static bool isVersionOf(Track canonical, Track other) =>
+      sameWork(canonical, other) &&
+      (_shareCredit(canonical, other) ||
+          isEdition(canonical) ||
+          isEdition(other) ||
+          isTraditionalWork(canonical));
+
+  static bool isEdition(Track track) =>
+      _editionWords.hasMatch(foldText(track.title));
+
+  static bool _shareCredit(Track a, Track b) {
+    Set<String> credits(Track t) => {
+      for (final name in creditedNames(t)) foldText(name),
+      for (final name in (t.music ?? '').split(','))
+        if (name.trim().isNotEmpty) foldText(name),
+    };
+    return credits(a).any(credits(b).contains);
+  }
 
   /// Strips movie/soundtrack tags like `(From "Movie")` for title matching purposes.
   static String cleanTrackTitle(String title) {
-    var t = title;
+    var t = title.replaceAll(_guestCredit, '');
     t = t.replaceAll(
       RegExp(r'\((from|official|full video|audio|hd|4k)[^\)]*\)', caseSensitive: false),
       '',
@@ -75,6 +133,9 @@ class CanonicalRanker {
     return score.clamp(0.0, 1.0);
   }
 
+  static const _hugeHit = 10000000;
+  static const _giantHit = 100000000;
+
   /// [candidates] with their scores, best first. Equal scores keep the order
   /// the catalog returned.
   static List<Track> _byScore(
@@ -93,17 +154,78 @@ class CanonicalRanker {
     for (final t in candidates) {
       maxLogPop = math.max(maxLogPop, math.log(1 + (t.playCount ?? 0)));
     }
+    final bySubject =
+        intent.subject != null &&
+        candidates.any((t) => _creditsSubject(t, intent));
+    final matches = [for (final t in candidates) _scoreTitleMatch(t, intent)];
+
+    // "tum hi ho lofi" names a release, so it is not a line from a lyric.
+    final isLine =
+        intent.type == QueryIntentType.lyric &&
+        !_editionWords.hasMatch(intent.cleanedQuery);
+
+    // A long line that a title repeats almost word for word.
+    bool nearLine(int i) =>
+        intent.tokens.length >= 5 && matches[i] >= 0.6 && matches[i] < 0.9;
+
+    // A barely played upload must not beat a song that matches about as well
+    // and is played a hundred times more. A lyric line matches no title, so
+    // there every song the catalog found for it counts, except that a near copy
+    // of a long line gives way only to one of the very biggest songs.
+    double guard(int i) {
+      var peak = 0;
+      for (var j = 0; j < candidates.length; j++) {
+        if (intent.isDescriptive ||
+            (isLine &&
+                (!nearLine(i) ||
+                    (candidates[j].playCount ?? 0) >= _giantHit)) ||
+            (matches[j] > 0 && matches[j] >= matches[i] * 0.7)) {
+          peak = math.max(peak, candidates[j].playCount ?? 0);
+        }
+      }
+      final plays = candidates[i].playCount;
+      return plays != null && peak >= 1000000 && plays < peak / 100 ? 0.7 : 1;
+    }
+
+    // A listener's languages break near ties. They must not bury a very large
+    // hit that matches as well as anything in them and is far more played.
+    bool outgrowsLanguage(int i) {
+      final own = listenerLanguages ?? const <String>[];
+      final plays = candidates[i].playCount ?? 0;
+      if (own.isEmpty || plays < _hugeHit || matches[i] < 0.8) return false;
+      final wanted = {for (final l in own) l.toLowerCase()};
+      for (var j = 0; j < candidates.length; j++) {
+        if (wanted.contains(candidates[j].language?.toLowerCase()) &&
+            matches[j] >= matches[i] &&
+            (candidates[j].playCount ?? 0) * 10 > plays) {
+          return false;
+        }
+      }
+      return !wanted.contains(candidates[i].language?.toLowerCase());
+    }
+
     final scored = [
       for (final (i, track) in candidates.indexed)
         (
           track: track,
           index: i,
-          score: scoreTrack(
-            track: track,
-            intent: intent,
-            listenerLanguages: listenerLanguages,
-            maxLogPopularity: maxLogPop == 0 ? 1 : maxLogPop,
-          ),
+          score:
+              guard(i) *
+              (bySubject
+                  ? _scoreForSubject(
+                      track,
+                      intent,
+                      listenerLanguages,
+                      maxLogPop == 0 ? 1 : maxLogPop,
+                    )
+                  : scoreTrack(
+                      track: track,
+                      intent: intent,
+                      listenerLanguages: outgrowsLanguage(i)
+                          ? null
+                          : listenerLanguages,
+                      maxLogPopularity: maxLogPop == 0 ? 1 : maxLogPop,
+                    )),
         ),
     ];
     scored.sort((a, b) {
@@ -111,6 +233,36 @@ class CanonicalRanker {
       return byScore != 0 ? byScore : a.index.compareTo(b.index);
     });
     return [for (final s in scored) s.track];
+  }
+
+  static bool _creditsSubject(Track track, QueryIntent intent) {
+    final wanted = foldWords(intent.subject ?? '');
+    return creditedNames(
+      track,
+    ).any((name) => wordCoverage(wanted, foldWords(name)) == 1);
+  }
+
+  /// "arijit singh ke sad songs": their songs, the popular ones first, and
+  /// not one that says it is a different kind.
+  static double _scoreForSubject(
+    Track track,
+    QueryIntent intent,
+    List<String>? listenerLanguages,
+    double maxLogPopularity,
+  ) {
+    final wanted = textKind(intent.moodKeyword ?? '');
+    final kind = songKind(track);
+    final mood = kind == SongKind.unknown || wanted == SongKind.unknown
+        ? 0.0
+        : kind == wanted
+        ? 0.1
+        : -0.3;
+    return ((_creditsSubject(track, intent) ? 0.45 : 0.0) +
+            0.3 * _scorePopularity(track, maxLogPopularity) +
+            0.15 * _scoreOriginality(track, intent) +
+            0.1 * _scoreLanguageFit(track, intent, listenerLanguages) +
+            mood)
+        .clamp(0.0, 1.0);
   }
 
   /// Orders results that are already collapsed for one listener: the same
@@ -142,7 +294,10 @@ class CanonicalRanker {
     for (final track in _byScore(candidates, intent, listenerLanguages)) {
       Track? existingCanonical;
       for (final canonical in canonicalGroups.keys) {
-        if (sameWork(canonical, track)) {
+        if (!isVersionOf(canonical, track)) continue;
+        existingCanonical ??= canonical;
+        // A remix belongs with the song its own singer released.
+        if (_shareCredit(canonical, track)) {
           existingCanonical = canonical;
           break;
         }
@@ -179,22 +334,41 @@ class CanonicalRanker {
       QueryIntent.classify(cleanTrackTitle(track.title)).isDescriptive ||
       wordCoverage(foldWords(track.title), intent.tokens) >= 0.6;
 
+  static final _brackets = RegExp(r'\([^)]*\)|\[[^\]]*\]');
+
+  static String _withoutEdition(String text) => foldWords(
+    foldText(text).replaceAll(_editionWords, ' '),
+  ).join(' ');
+
   static double _scoreTitleMatch(Track track, QueryIntent intent) {
     final query = intent.cleanedQuery;
     final raw = foldText(track.title);
     final title = foldText(cleanTrackTitle(track.title));
     if (raw == query || title == query) return 1.0;
 
+    // "tum hi ho lofi" is "Tum Hi Ho (Lo-Fi)" exactly, not a mix that only
+    // has those words somewhere in a longer name.
+    if (_editionWords.hasMatch(query) &&
+        isEdition(track) &&
+        _withoutEdition(track.title.replaceAll(_brackets, ' ')) ==
+            _withoutEdition(query)) {
+      return 1.0;
+    }
+
     // Words of the query that are not the singer's name: "kesariya arijit".
     final artistWords = foldWords(track.artist);
     final wanted = [
-      for (final word in intent.tokens)
-        if (!_searchFillers.contains(word) &&
+      for (final word in namingWords(intent.tokens))
+        if (_editionWords.hasMatch(word) ||
             !artistWords.any((a) => a == word || closeMatch(a, word)))
           word,
     ];
     // The query is only the singer. All of their songs match equally well.
     if (wanted.isEmpty) return 0.5;
+
+    // "pushpa 2 song" names the film, not the song.
+    final film = filmOf(track) ?? foldText(track.album);
+    final fromFilm = wordCoverage(wanted, foldWords(film)) == 1 ? 0.7 : 0.0;
 
     // Spelled slightly wrong is still the song they meant.
     if (closeMatch(title, query)) return 0.94;
@@ -204,9 +378,9 @@ class CanonicalRanker {
     final found = wordCoverage(wanted, titleWords);
     if (found > 0) {
       final used = wordCoverage(titleWords, wanted);
-      return found * (0.45 + 0.45 * used);
+      return math.max(fromFilm, found * (0.45 + 0.45 * used));
     }
-    return raw.contains(query) ? 0.6 : 0.0;
+    return raw.contains(query) ? 0.6 : fromFilm;
   }
 
   static double _scoreArtistMatch(Track track, QueryIntent intent) {
@@ -215,18 +389,16 @@ class CanonicalRanker {
     // Only words the title leaves over can mean the singer. Otherwise a cover
     // account named after the song would beat the song itself.
     final titleWords = foldWords(track.title);
-    final rest = intent.tokens.where((w) => !titleWords.contains(w)).toList();
+    // "lofi" asks for a kind of release, even when an uploader is called that.
+    final rest = namingWords(intent.tokens)
+        .where((w) => !titleWords.contains(w) && !_editionWords.hasMatch(w))
+        .toList();
     var best = 0.0;
     for (final name in creditedNames(track)) {
       best = math.max(best, wordCoverage(foldWords(name), rest));
     }
     if (best == 1) return 1.0;
     if (best > 0) return 0.8;
-
-    // Boost tracks with rich artist credits (multiple singers/composers) vs stray single artist uploads
-    if (track.artist.contains(',') || track.artist.contains('&')) {
-      return 0.6;
-    }
 
     return 0.3;
   }
@@ -239,14 +411,17 @@ class CanonicalRanker {
   }
 
   static double _scoreOriginality(Track track, QueryIntent intent) {
+    // "Lo-Fi" folds to two words and is the same kind as "lofi".
+    String kind(RegExpMatch m) => m[0]!.replaceAll(' ', '');
     final editions = [
-      for (final m in _editionWords.allMatches(foldText(track.title))) m[0]!,
+      for (final m in _editionWords.allMatches(foldText(track.title))) kind(m),
     ];
-    if (editions.isEmpty) return 1.0;
     // If user explicitly asked for this edition, do not penalize!
     final asked = {
-      for (final m in _editionWords.allMatches(intent.cleanedQuery)) m[0]!,
+      for (final m in _editionWords.allMatches(intent.cleanedQuery)) kind(m),
     };
+    // The plain song is not what "tum hi ho lofi" asks for.
+    if (editions.isEmpty) return asked.isEmpty ? 1.0 : 0.3;
     return editions.any(asked.contains) ? 1.0 : 0.15;
   }
 

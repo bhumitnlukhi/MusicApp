@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:just_audio/just_audio.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/theme/app_theme.dart';
@@ -7,283 +6,418 @@ import '../../data/models.dart';
 import '../../recommendation/controller.dart';
 import '../../state/player_controller.dart';
 import '../widgets/common.dart';
-import '../widgets/motion.dart';
+import '../widgets/glass.dart';
 import '../widgets/track_tile.dart';
+import 'now_playing_screen.dart';
 
-/// Play queue (dark): now playing + multi-lane queue (Your Queue & Radio Tail).
+/// Play queue: the current song, the songs the listener added, then the rest.
 class QueueScreen extends StatelessWidget {
   const QueueScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
     final player = context.watch<PlayerController>();
-    final recController = context.watch<RecommendationController?>();
     final current = player.current;
-    final upNext = player.upNext;
-    final session = player.session;
-
-    final userIds = {
-      for (final track in session?.userQueue ?? const <Track>[]) track.id,
-    };
-    final radioIds = {
-      for (final track in session?.radioTail ?? const <Track>[]) track.id,
-    };
-    final userQueue = [
-      for (final track in upNext)
-        if (userIds.contains(track.id)) track,
-    ];
-    final radioTail = [
-      for (final track in upNext)
-        if (radioIds.contains(track.id)) track,
-    ];
-    final listQueue = [
-      for (final track in upNext)
-        if (!userIds.contains(track.id) && !radioIds.contains(track.id)) track,
-    ];
+    final short = MediaQuery.sizeOf(context).height < 500;
 
     return ThemedScreen(
-      dark: true,
       child: Builder(
-        builder: (context) {
-          final p = context.palette;
-          Widget label(String text, {Widget? trailing}) => Padding(
-            padding: const EdgeInsets.fromLTRB(20, 14, 20, 6),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    text,
-                    style: AppText.ui(12, weight: FontWeight.w600, color: p.fg),
-                  ),
-                ),
-                ?trailing,
-              ],
-            ),
-          );
-
-          return Scaffold(
-            body: Stack(
-              fit: StackFit.expand,
-              children: [
-                MoodBackdrop(
-                  imageUrl: current?.imageUrl,
-                  animate: player.isPlaying,
-                  intensity: 0.8,
-                ),
-                SafeArea(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        child: Row(
-                          children: [
-                            IconBtn(
-                              Icons.keyboard_arrow_down_rounded,
-                              size: 28,
-                              tooltip: 'Close',
-                              onTap: () => Navigator.pop(context),
-                            ),
-                            Expanded(
-                              child: Text(
-                                'QUEUE',
-                                textAlign: TextAlign.center,
-                                style: AppText.ui(
-                                  11,
-                                  weight: FontWeight.w600,
-                                  color: p.fg,
-                                  letterSpacing: 1.2,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 40),
-                          ],
-                        ),
-                      ),
-                      Divider(color: p.border),
-                      if (current == null)
-                        const Expanded(
-                          child: Center(
-                            child: MessageView(
-                              icon: Icons.queue_music_rounded,
-                              title: 'Queue is empty',
-                            ),
-                          ),
-                        )
-                      else ...[
-                        label('Now Playing'),
-                        TrackTile(
-                          track: current,
+        builder: (context) => Scaffold(
+          body: AppBackdrop(
+            child: SafeArea(
+              bottom: false,
+              child: Column(
+                children: [
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      short ? 0 : 8,
+                      16,
+                      short ? 0 : 8,
+                    ),
+                    child: Row(
+                      children: [
+                        GlassIconButton(
+                          Icons.keyboard_arrow_down_rounded,
+                          tooltip: 'Close',
                           onTap: () => Navigator.pop(context),
                         ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 20),
-                          child: Divider(color: p.border),
+                        const Expanded(
+                          child: Center(child: DisplayTitle('Queue', size: 20)),
                         ),
-                        Expanded(
-                          child: upNext.isEmpty
-                              ? MessageView(
-                                  icon: Icons.playlist_add_rounded,
-                                  title: 'Nothing up next',
-                                  subtitle:
-                                      'Use "Add to queue" from any song\'s menu.',
-                                )
-                              : ListView(
-                                  padding: const EdgeInsets.only(bottom: 16),
-                                  children: [
-                                    if (userQueue.isNotEmpty) ...[
-                                      label('Your Queue'),
-                                      for (final track in userQueue)
-                                        Dismissible(
-                                          key: ObjectKey(track),
-                                          direction: DismissDirection.endToStart,
-                                          onDismissed: (_) =>
-                                              player.removeAt(
-                                                _queueIndexOf(player, track),
-                                              ),
-                                          child: TrackTile(
-                                            track: track,
-                                            onTap: () => player.jumpTo(
-                                              _queueIndexOf(player, track),
-                                            ),
-                                          ),
-                                        ),
-                                      Padding(
-                                        padding:
-                                            const EdgeInsets.symmetric(horizontal: 20),
-                                        child: Divider(color: p.border),
-                                      ),
-                                    ],
-                                    if (radioTail.isNotEmpty) ...[
-                                      label(
-                                        'Radio from ${session?.anchor.title ?? current.title}',
-                                        trailing: Row(
-                                          children: [
-                                            Text(
-                                              'Autoplay',
-                                              style: AppText.ui(11,
-                                                  color: p.muted),
-                                            ),
-                                            const SizedBox(width: 6),
-                                            Switch(
-                                              value: recController?.autoplay ?? true,
-                                              activeThumbColor: p.accent,
-                                              onChanged: (val) =>
-                                                  recController?.setAutoplay(val),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                      for (final track in radioTail)
-                                        Dismissible(
-                                          key: ObjectKey(track),
-                                          direction: DismissDirection.endToStart,
-                                          onDismissed: (_) => player.removeAt(
-                                            _queueIndexOf(player, track),
-                                          ),
-                                          child: TrackTile(
-                                            track: track,
-                                            onTap: () => player.jumpTo(
-                                              _queueIndexOf(player, track),
-                                            ),
-                                          ),
-                                        ),
-                                    ],
-                                    if (listQueue.isNotEmpty) ...[
-                                      label('Next in Queue'),
-                                      for (final track in listQueue)
-                                        Dismissible(
-                                          key: ObjectKey(track),
-                                          direction: DismissDirection.endToStart,
-                                          onDismissed: (_) => player.removeAt(
-                                            _queueIndexOf(player, track),
-                                          ),
-                                          child: TrackTile(
-                                            track: track,
-                                            onTap: () => player.jumpTo(
-                                              _queueIndexOf(player, track),
-                                            ),
-                                          ),
-                                        ),
-                                    ],
-                                  ],
-                                ),
-                        ),
-                        Container(
-                          decoration: BoxDecoration(
-                            border: Border(top: BorderSide(color: p.border)),
-                          ),
-                          padding: const EdgeInsets.symmetric(vertical: 6),
-                          child: Row(
-                            children: [
-                              _BarAction(
-                                icon: Icons.clear_all_rounded,
-                                label: 'Clear',
-                                onTap: upNext.isEmpty
-                                    ? null
-                                    : player.clearUpNext,
-                              ),
-                              _BarAction(
-                                icon: Icons.shuffle_rounded,
-                                label: 'Shuffle',
-                                active: player.shuffleEnabled,
-                                onTap: player.toggleShuffle,
-                              ),
-                              _BarAction(
-                                icon: player.loopMode == LoopMode.one
-                                    ? Icons.repeat_one_rounded
-                                    : Icons.repeat_rounded,
-                                label: 'Repeat',
-                                active: player.loopMode != LoopMode.off,
-                                onTap: player.cycleRepeat,
-                              ),
-                            ],
-                          ),
-                        ),
+                        const ClearQueueButton(),
                       ],
-                    ],
+                    ),
+                  ),
+                  Expanded(
+                    child: current == null
+                        ? MessageView(
+                            icon: Icons.queue_music_rounded,
+                            title: 'Queue is empty',
+                            subtitle: 'Play a song to start a queue.',
+                            actionLabel: 'Close',
+                            onAction: () => Navigator.pop(context),
+                          )
+                        : QueuePanel(
+                            onCurrentTap: () => Navigator.pop(context),
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          bottomNavigationBar: current == null
+              ? null
+              : ColoredBox(
+                  color: context.palette.bg,
+                  child: SafeArea(
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(16, 4, 16, short ? 0 : 8),
+                      child: GlassCard(
+                        radius: 24,
+                        padding: EdgeInsets.all(short ? 0 : 4),
+                        child: PlayerTransport(playSize: short ? 48 : 56),
+                      ),
+                    ),
                   ),
                 ),
-              ],
-            ),
-          );
-        },
+        ),
       ),
     );
   }
 }
 
-int _queueIndexOf(PlayerController player, Track track) {
-  return player.queue.indexWhere((queued) => queued.id == track.id);
+/// Removes every upcoming song. Disabled when there is none.
+class ClearQueueButton extends StatelessWidget {
+  const ClearQueueButton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final player = context.watch<PlayerController>();
+    final empty = player.current == null || player.upNext.isEmpty;
+    return TextButton(
+      onPressed: empty ? null : player.clearUpNext,
+      child: const Text('Clear'),
+    );
+  }
 }
 
-class _BarAction extends StatelessWidget {
-  const _BarAction({
-    required this.icon,
-    required this.label,
-    required this.onTap,
-    this.active = false,
-  });
+/// One place in the queue. The same song can be queued more than once, so
+/// rows are told apart by this and never by song id.
+class _Entry {
+  _Entry(this.track) : key = UniqueKey();
 
-  final IconData icon;
-  final String label;
-  final VoidCallback? onTap;
-  final bool active;
+  final Track track;
+  final Key key;
+}
+
+/// The queue list. Also shown beside the player on tablets.
+class QueuePanel extends StatefulWidget {
+  const QueuePanel({super.key, this.onCurrentTap});
+
+  final VoidCallback? onCurrentTap;
+
+  @override
+  State<QueuePanel> createState() => _QueuePanelState();
+}
+
+class _QueuePanelState extends State<QueuePanel> {
+  /// Mirrors [PlayerController.queue], one entry per position.
+  List<_Entry> _entries = [];
+
+  void _sync(List<Track> queue) {
+    final old = Map<Track, List<_Entry>>.identity();
+    for (final entry in _entries) {
+      (old[entry.track] ??= []).add(entry);
+    }
+    _entries = [
+      for (final track in queue)
+        (old[track]?.isNotEmpty ?? false)
+            ? old[track]!.removeAt(0)
+            : _Entry(track),
+    ];
+  }
+
+  void _remove(_Entry entry) {
+    final player = context.read<PlayerController>();
+    final index = _entries.indexOf(entry);
+    if (index < 0) return;
+    if (index <= (player.currentIndex ?? -1)) {
+      // It started playing while being swiped away: show it again.
+      setState(() => _entries[index] = _Entry(entry.track));
+      return;
+    }
+    setState(() => _entries.removeAt(index));
+    player.removeAt(index);
+    showSnack(
+      context,
+      'Removed ${entry.track.title}',
+      onUndo: () => player.restoreAt(index, entry.track),
+    );
+  }
+
+  void _reorder(List<Object> items, int from, int to) {
+    final moved = items[from];
+    if (moved is! _Entry) return;
+    final player = context.read<PlayerController>();
+    final reordered = List.of(items)
+      ..removeAt(from)
+      ..insert(to, moved);
+    final target =
+        player.currentIndex! +
+        1 +
+        reordered.take(to).whereType<_Entry>().length;
+    final at = _entries.indexOf(moved);
+    if (at < 0 || at == target) return;
+    setState(() {
+      _entries.removeAt(at);
+      _entries.insert(target, moved);
+    });
+    player.move(at, target);
+  }
+
+  /// How many of the upcoming songs sit before the last one the listener
+  /// added. Play order is kept, so a song dragged up there counts too.
+  int _userCount(List<_Entry> upcoming, List<Track> added) {
+    final left = <String, int>{};
+    for (final track in added) {
+      left[track.id] = (left[track.id] ?? 0) + 1;
+    }
+    var count = 0;
+    for (var i = 0; i < upcoming.length; i++) {
+      final id = upcoming[i].track.id;
+      if ((left[id] ?? 0) > 0) {
+        left[id] = left[id]! - 1;
+        count = i + 1;
+      }
+    }
+    return count;
+  }
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final color = onTap == null ? p.border : (active ? p.accent : p.fg);
-    return Expanded(
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Column(
+    final player = context.watch<PlayerController>();
+    final recommendations = context.watch<RecommendationController?>();
+    final current = player.current;
+    if (current == null) {
+      return const MessageView(
+        icon: Icons.queue_music_rounded,
+        title: 'Queue is empty',
+      );
+    }
+    _sync(player.queue);
+
+    final session = player.session;
+    final upcoming = _entries.sublist(player.currentIndex! + 1);
+    final userCount = _userCount(upcoming, session?.userQueue ?? const []);
+    final later = upcoming.sublist(userCount);
+    final radioIds = {
+      for (final track in session?.radioTail ?? const <Track>[]) track.id,
+    };
+    final hasRadio = later.any((e) => radioIds.contains(e.track.id));
+    final autoplay = recommendations?.autoplay ?? true;
+
+    final items = <Object>[
+      if (userCount > 0) 'Next in queue',
+      ...upcoming.take(userCount),
+      if (later.isNotEmpty) 'Coming up',
+      ...later,
+    ];
+
+    Widget title(String text) => Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+      child: Semantics(
+        header: true,
+        child: Text(
+          text,
+          style: AppText.ui(16, weight: FontWeight.w700, color: p.muted),
+        ),
+      ),
+    );
+
+    final autoplaySwitch = recommendations == null
+        ? null
+        : MergeSemantics(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      hasRadio && session != null
+                          ? 'Autoplay, similar to ${session.anchor.title}'
+                          : 'Autoplay similar songs',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppText.ui(14, color: p.muted),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Switch(
+                    value: autoplay,
+                    onChanged: recommendations.setAutoplay,
+                  ),
+                ],
+              ),
+            ),
+          );
+
+    return ReorderableListView.builder(
+      padding: EdgeInsets.only(
+        bottom: 16 + MediaQuery.paddingOf(context).bottom,
+      ),
+      buildDefaultDragHandles: false,
+      proxyDecorator: (child, _, _) =>
+          Material(type: MaterialType.transparency, child: child),
+      header: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          title('Now playing'),
+          _QueueRow(track: current, current: true, onTap: widget.onCurrentTap),
+          if (upcoming.isEmpty)
+            const MessageView(
+              icon: Icons.playlist_add_rounded,
+              title: 'Nothing up next',
+              subtitle: 'Use "Add to queue" from any song\'s menu.',
+            ),
+        ],
+      ),
+      // Lets the listener turn autoplay back on once its songs are gone.
+      footer: !autoplay && !hasRadio ? autoplaySwitch : null,
+      itemCount: items.length,
+      onReorderItem: (from, to) => _reorder(items, from, to),
+      itemBuilder: (context, i) {
+        final item = items[i];
+        if (item is! _Entry) {
+          final text = item as String;
+          return Column(
+            key: ValueKey(text),
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Icon(icon, color: color, size: 20),
-              const SizedBox(height: 4),
-              Text(label, style: AppText.ui(10.5, color: color)),
+              title(text),
+              if (text == 'Coming up' && hasRadio) ?autoplaySwitch,
+            ],
+          );
+        }
+        return Dismissible(
+          key: item.key,
+          direction: DismissDirection.endToStart,
+          onDismissed: (_) => _remove(item),
+          background: Align(
+            alignment: Alignment.centerRight,
+            child: Padding(
+              padding: const EdgeInsets.only(right: 32),
+              child: Icon(Icons.delete_outline_rounded, color: p.error),
+            ),
+          ),
+          child: _QueueRow(
+            track: item.track,
+            dragIndex: i,
+            onTap: () => player.jumpTo(_entries.indexOf(item)),
+            onRemove: () => _remove(item),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _QueueRow extends StatelessWidget {
+  const _QueueRow({
+    required this.track,
+    required this.onTap,
+    this.current = false,
+    this.dragIndex,
+    this.onRemove,
+  });
+
+  final Track track;
+  final VoidCallback? onTap;
+  final bool current;
+  final int? dragIndex;
+  final VoidCallback? onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final index = dragIndex;
+    // With large text on a narrow phone the title needs the cover's room.
+    final artwork =
+        MediaQuery.textScalerOf(context).scale(1) < 1.5 ||
+        MediaQuery.sizeOf(context).width >= 360;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      child: Semantics(
+        selected: current,
+        child: GlassCard(
+          selected: current,
+          onTap: onTap,
+          onLongPress: () => showTrackActions(context, track),
+          padding: EdgeInsets.fromLTRB(index == null ? 8 : 0, 8, 0, 8),
+          child: Row(
+            children: [
+              if (index != null)
+                ReorderableDragStartListener(
+                  index: index,
+                  child: Semantics(
+                    label: 'Drag to reorder',
+                    child: SizedBox.square(
+                      dimension: 48,
+                      child: Icon(
+                        Icons.drag_handle_rounded,
+                        color: p.muted,
+                        size: 22,
+                      ),
+                    ),
+                  ),
+                ),
+              if (artwork) ...[
+                ExcludeSemantics(
+                  child: Artwork(url: track.imageUrl, size: 48, radius: 10),
+                ),
+                const SizedBox(width: 10),
+              ] else if (index == null)
+                const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      track.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppText.ui(
+                        16,
+                        weight: FontWeight.w600,
+                        color: current ? p.accentText : p.fg,
+                      ),
+                    ),
+                    Text(
+                      track.artist,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppText.ui(14, color: p.muted),
+                    ),
+                  ],
+                ),
+              ),
+              if (current)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: Icon(
+                    Icons.graphic_eq_rounded,
+                    color: p.accentText,
+                    semanticLabel: 'Now playing',
+                  ),
+                ),
+              if (onRemove != null)
+                IconBtn(
+                  Icons.close_rounded,
+                  tooltip: 'Remove from queue',
+                  color: p.muted,
+                  onTap: onRemove,
+                ),
             ],
           ),
         ),

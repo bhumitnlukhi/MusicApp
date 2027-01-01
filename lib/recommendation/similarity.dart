@@ -132,6 +132,8 @@ bool sameWork(Track a, Track b) {
 /// Used to keep near-copies out of radio ranking as a soft penalty.
 bool nearDuplicateTitle(Track a, Track b) {
   if (sameWork(a, b)) return true;
+  final ka = spellingKey(a);
+  if (ka.length >= 5 && ka == spellingKey(b)) return true;
   final ta = _work(a).tokenSet;
   final tb = _work(b).tokenSet;
   if (ta.isEmpty || tb.isEmpty) return false;
@@ -174,6 +176,15 @@ final _works = Expando<_Work>('track work');
 
 _Work _work(Track track) => _works[track] ??= _Work(track);
 
+/// A devotional form ("chalisa", "aarti"): many singers record the one work.
+bool isTraditionalWork(Track track) => _work(track).forms.isNotEmpty;
+
+final _repeated = RegExp(r'(.)\1+');
+
+/// Work title with doubled letters folded, so "Jaa" and "Ja" compare equal.
+String spellingKey(Track track) =>
+    _work(track).compact.replaceAllMapped(_repeated, (m) => m[1]!);
+
 /// Title tokens with packaging and credited artist names removed.
 List<String> workTokens(Track track) => List.of(_work(track).tokens);
 
@@ -208,13 +219,27 @@ SongKind songKind(Track track) => textKind('${track.title} ${track.album}');
 
 SongKind textKind(String text) {
   final tokens = ContentSimilarity.tokens(text);
-  if (tokens.any(_devotional.contains)) return SongKind.devotional;
+  // "Om Jai Jagdish Hare" and "Hare Krishna Hare Rama" name no form, but two
+  // words of a chant do not meet in an ordinary title.
+  if (tokens.any(_devotional.contains) ||
+      tokens.where(_chantWords.contains).length >= 2) {
+    return SongKind.devotional;
+  }
   if (tokens.any(_romantic.contains)) return SongKind.romantic;
   if (tokens.any(_party.contains)) return SongKind.party;
   if (tokens.any(_sad.contains)) return SongKind.sad;
   if (tokens.any(_calm.contains)) return SongKind.calm;
   return SongKind.unknown;
 }
+
+/// Whether anything in [track]'s title, album or credits points to devotion.
+/// Looser than [songKind]: enough to let a song into a devotional queue, not
+/// enough to call a queue devotional.
+bool looksDevotional(Track track) =>
+    songKind(track) == SongKind.devotional ||
+    ContentSimilarity.tokens(
+      '${track.title} ${track.album}',
+    ).any(_chantWords.contains);
 
 /// True when [other] would feel like the wrong kind of song after [seed].
 ///
@@ -356,6 +381,19 @@ const _devotional = {
   'jaap',
   'kirtan',
   'vandana',
+  'bhakti',
+  'devotional',
+  'shabad',
+  'gurbani',
+};
+
+/// Names and calls heard in chants. One alone can be any film song.
+const _chantWords = {
+  'om', 'jai', 'hare', 'namah', 'namo', 'ram', 'rama', 'siya', 'krishna', //
+  'govind', 'gopal', 'radhe', 'shyam', 'narayan', 'jagdish', 'shiv', 'shiva',
+  'shambhu', 'mahadev', 'ganesh', 'ganesha', 'ganpati', 'hanuman', 'durga',
+  'ambe', 'mata', 'lakshmi', 'sai', 'waheguru', 'satnam', 'bajrang',
+  'bholenath', 'mahakal', 'achyutam', 'keshavam',
 };
 
 const _romantic = {

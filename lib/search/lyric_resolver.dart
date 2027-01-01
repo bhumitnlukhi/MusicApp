@@ -85,8 +85,12 @@ class LyricResolver {
     if (initialHit != null) {
       hits = [initialHit];
     } else {
-      final rawHits = await lyricsRepo.search(query, limit: 10);
-      hits = rankLyricHits(rawHits, query);
+      try {
+        final rawHits = await lyricsRepo.search(query, limit: 10);
+        hits = rankLyricHits(rawHits, query);
+      } catch (_) {
+        // The catalog can still match the words by itself, below.
+      }
     }
 
     final topHits = hits.take(3).toList();
@@ -205,7 +209,7 @@ class LyricResolver {
     for (final (track, _) in scoredTracks) {
       Track? existingCanonical;
       for (final canonical in canonicalGroups.keys) {
-        if (sameWork(canonical, track)) {
+        if (CanonicalRanker.isVersionOf(canonical, track)) {
           existingCanonical = canonical;
           break;
         }

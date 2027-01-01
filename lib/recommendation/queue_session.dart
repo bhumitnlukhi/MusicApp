@@ -61,7 +61,12 @@ class QueueSession {
     radioTail.removeWhere((t) => !upcomingIds.contains(t.id));
   }
 
+  /// Songs the listener took out of this session. Autoplay must not bring
+  /// them back.
+  final dismissed = <String>{};
+
   void addUserTrack(Track track, {bool playNext = true}) {
+    dismissed.remove(track.id);
     if (playNext) {
       userQueue.insert(0, track);
     } else {
@@ -70,6 +75,7 @@ class QueueSession {
   }
 
   void removeTrack(Track track) {
+    dismissed.add(track.id);
     userQueue.removeWhere((t) => t.id == track.id);
     radioTail.removeWhere((t) => t.id == track.id);
   }

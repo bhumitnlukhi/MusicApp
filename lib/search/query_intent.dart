@@ -19,6 +19,8 @@ class QueryIntent {
     this.isDescriptive = false,
     this.moodKeyword,
     this.targetLanguage,
+    this.subject,
+    this.era,
   });
 
   final QueryIntentType type;
@@ -30,8 +32,15 @@ class QueryIntent {
   final String? moodKeyword;
   final String? targetLanguage;
 
+  /// The name in "arijit singh ke sad songs", when the query reads that way.
+  /// It may be part of a title instead, so the results have to confirm it.
+  final String? subject;
+
   /// True when the query describes a kind of song instead of naming one.
   final bool isDescriptive;
+
+  /// '1970s' to '2010s', or 'old', in "90s hindi songs" and "purane gaane".
+  final String? era;
 
   /// Song titles in the catalog use Latin letters, so only these queries can
   /// be compared with them.
@@ -85,7 +94,50 @@ class QueryIntent {
     'for',
   };
 
+  /// Hindi joining words in a sentence about songs: "arijit ke sad songs".
+  static const particles = {'ke', 'ka', 'ki', 'wala', 'wale', 'wali'};
+
+  /// Words for "song" and "songs".
+  static const songWords = {'song', 'songs', 'gana', 'gaana', 'gaane', 'gane'};
+
   static final _year = RegExp(r'^(19|20)\d\d$');
+
+  static final _decade = RegExp(r'^(19|20)?\d0s$');
+
+  static const _oldWords = {'old', 'purane', 'purana', 'puraane', 'retro'};
+
+  /// Words that may stand beside an era without naming a song.
+  static const _eraFillers = {'is', 'gold', 'all', 'time', 'evergreen', 'ke'};
+
+  /// The era [words] ask for, or null. Any word that could belong to a title
+  /// means the query names a song ("old town road").
+  static String? _eraOf(List<String> words) {
+    String? decade;
+    var old = false;
+    for (var i = 0; i < words.length; i++) {
+      final w = words[i];
+      // "90s", "1990s", and "90 ke gaane".
+      final bare = RegExp(r'^[5-9]0$').hasMatch(w) &&
+          i + 1 < words.length &&
+          particles.contains(words[i + 1]);
+      if (_decade.hasMatch(w) || bare) {
+        final digits = w.replaceAll('s', '');
+        final year = int.parse(digits);
+        decade = '${digits.length == 4 ? year : (year < 30 ? 2000 : 1900) + year}s';
+      } else if (_oldWords.contains(w)) {
+        old = true;
+      } else if (!_fillers.contains(w) &&
+          !_eraFillers.contains(w) &&
+          !particles.contains(w) &&
+          !songWords.contains(w) &&
+          !_moodKeywords.contains(w) &&
+          !_languageKeywords.contains(w)) {
+        return null;
+      }
+    }
+    if (decade != null) return decade;
+    return old && words.length > 1 ? 'old' : null;
+  }
 
   static const _lyricParticles = {
     'hai',
@@ -141,10 +193,32 @@ class QueryIntent {
       );
     }
 
-    final wordList = foldWords(raw);
+    // "90's" is one word.
+    final wordList = foldWords(
+      raw.replaceAllMapped(RegExp(r"(\d0)['\u2019]s\b"), (m) => '${m[1]}s'),
+    );
     final words = wordList.toSet();
     final language = words.where(_languageKeywords.contains).firstOrNull;
     final mood = words.where(_moodKeywords.contains).firstOrNull;
+
+    // "<name> ke <mood> songs".
+    String? subject;
+    if (wordList.length >= 3 &&
+        songWords.contains(wordList.last) &&
+        _moodKeywords.contains(wordList[wordList.length - 2])) {
+      final rest = [
+        for (final w in wordList.take(wordList.length - 2))
+          if (!particles.contains(w)) w,
+      ];
+      final names = rest.any(
+        (w) =>
+            !_moodKeywords.contains(w) &&
+            !_latestKeywords.contains(w) &&
+            !_languageKeywords.contains(w) &&
+            !_fillers.contains(w),
+      );
+      if (names) subject = rest.join(' ');
+    }
 
     // 1. "sad hindi songs", "latest punjabi hits 2026". Every word must be
     // part of the description, or "Love Dose" would stop being a song title.
@@ -159,8 +233,10 @@ class QueryIntent {
           years.contains(w),
     );
     final ambiguous = words.length == 1 && _ambiguousAlone.contains(words.first);
+    final era = _eraOf(wordList);
     final descriptive =
-        describes && !ambiguous && (words.length > 1 || mood != null);
+        era != null ||
+        (describes && !ambiguous && (words.length > 1 || mood != null));
 
     QueryIntent of(QueryIntentType type, {String? moodKeyword}) => QueryIntent(
       type: type,
@@ -169,9 +245,15 @@ class QueryIntent {
       cleanedQuery: wordList.isEmpty ? raw.toLowerCase() : wordList.join(' '),
       tokens: words,
       isDescriptive: descriptive,
-      moodKeyword: moodKeyword,
+      moodKeyword:
+          moodKeyword ??
+          (subject == null ? null : wordList[wordList.length - 2]),
       targetLanguage: language,
+      subject: subject,
+      era: era,
     );
+
+    if (era != null) return of(QueryIntentType.mood, moodKeyword: mood);
 
     if (descriptive) {
       if (mood != null) return of(QueryIntentType.mood, moodKeyword: mood);

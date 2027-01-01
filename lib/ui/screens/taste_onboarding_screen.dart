@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -13,8 +15,42 @@ import '../../recommendation/models.dart';
 import '../../search/text_match.dart';
 import '../../state/library_controller.dart';
 import '../widgets/common.dart';
+import '../widgets/glass.dart';
 import '../widgets/motion.dart';
+import '../widgets/ribbon.dart';
 import 'home_shell.dart';
+
+const _minArtists = 5;
+
+/// Each language in its own script, shown above the English name.
+const _nativeNames = {
+  'hindi': 'हिन्दी',
+  'english': 'English',
+  'punjabi': 'ਪੰਜਾਬੀ',
+  'gujarati': 'ગુજરાતી',
+  'marathi': 'मराठी',
+  'bengali': 'বাংলা',
+  'tamil': 'தமிழ்',
+  'telugu': 'తెలుగు',
+  'kannada': 'ಕನ್ನಡ',
+  'malayalam': 'മലയാളം',
+  'bhojpuri': 'भोजपुरी',
+  'haryanvi': 'हरियाणवी',
+  'rajasthani': 'राजस्थानी',
+  'odia': 'ଓଡ଼ିଆ',
+  'assamese': 'অসমীয়া',
+  'urdu': 'اردو',
+};
+
+bool _isOffline(Object e) =>
+    e is SocketException ||
+    e is TimeoutException ||
+    (e is DioException &&
+        (e.error is SocketException ||
+            e.type == DioExceptionType.connectionError ||
+            e.type == DioExceptionType.connectionTimeout ||
+            e.type == DioExceptionType.receiveTimeout ||
+            e.type == DioExceptionType.sendTimeout));
 
 /// Multi-step taste quiz: languages → artists → genres.
 class TasteOnboardingScreen extends StatefulWidget {
@@ -51,6 +87,10 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
   bool _loadingArtists = false;
   bool _searchingArtists = false;
   bool _saving = false;
+
+  /// Why the last load or search failed. Null while things work.
+  Object? _loadError;
+  Object? _searchError;
   Timer? _searchDebounce;
 
   /// Newest suggestion load and newest search. Older answers are ignored.
@@ -91,7 +131,11 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
   Future<void> _loadArtists() async {
     if (_languages.isEmpty) return;
     final token = ++_loadToken;
-    setState(() => _loadingArtists = true);
+    setState(() {
+      _loadingArtists = true;
+      _loadError = null;
+    });
+    Object? failure;
     final repo = context.read<MusicRepository>();
     final orderedList = <ArtistSummary>[];
     final seenIds = <String>{};
@@ -104,7 +148,8 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
       final artistFutures = topArtistNames.map((name) async {
         try {
           return artistNamed(name, await repo.searchArtists(name, limit: 5));
-        } catch (_) {
+        } catch (e) {
+          failure = e;
           return null;
         }
       });
@@ -124,17 +169,24 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
         final feed = await repo.homeFeed(_languages.toList());
         for (final a in feed.artists) {
           final nameKey = a.name.toLowerCase().trim();
-          if (a.id.isNotEmpty && a.name.isNotEmpty && seenIds.add(a.id) && seenNames.add(nameKey)) {
+          if (a.id.isNotEmpty &&
+              a.name.isNotEmpty &&
+              seenIds.add(a.id) &&
+              seenNames.add(nameKey)) {
             orderedList.add(a);
           }
         }
-      } catch (_) {}
+      } catch (e) {
+        failure = e;
+      }
     } catch (e) {
+      failure = e;
       debugPrint('Taste artist suggestions failed: $e');
     }
     if (!mounted || token != _loadToken) return;
     setState(() {
       _suggestions = orderedList;
+      _loadError = orderedList.isEmpty ? failure : null;
       _loadingArtists = false;
     });
   }
@@ -160,12 +212,14 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
         _searchQuery = '';
         _searchResults = const [];
         _searchingArtists = false;
+        _searchError = null;
       });
       return;
     }
     setState(() {
       _searchQuery = q;
       _searchingArtists = true;
+      _searchError = null;
     });
     try {
       final repo = context.read<MusicRepository>();
@@ -185,37 +239,42 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
       setState(() {
         _searchResults = const [];
         _searchingArtists = false;
+        _searchError = e;
       });
-      showSnack(context, "Couldn't search. Check your connection.");
     }
   }
 
+  /// What the button says while the step is not complete, else null.
+  String? get _missing => switch (_step) {
+    0 => _languages.isEmpty ? 'Pick 1 language' : null,
+    1 =>
+      _artists.length < _minArtists
+          ? 'Pick ${_minArtists - _artists.length} more'
+          : null,
+    _ => _genres.isEmpty ? 'Pick 1 genre' : null,
+  };
+
   Future<void> _next() async {
+    if (_missing != null) return;
     if (_step == 0) {
-      if (_languages.isEmpty) {
-        showSnack(context, 'Pick at least one language');
-        return;
-      }
       setState(() => _step = 1);
       await _loadArtists();
       return;
     }
     if (_step == 1) {
-      if (_artists.length < 5) {
-        showSnack(context, 'Pick at least 5 artists');
-        return;
-      }
-      setState(() => _step = 2);
+      _toGenres();
       return;
     }
     await _finish();
   }
 
+  /// Also the way past step 2 when no artists could be loaded.
+  void _toGenres() {
+    FocusScope.of(context).unfocus();
+    setState(() => _step = 2);
+  }
+
   Future<void> _finish() async {
-    if (_genres.isEmpty) {
-      showSnack(context, 'Pick at least one genre');
-      return;
-    }
     setState(() => _saving = true);
     final profile = TasteProfile(
       languages: _languages.toList(),
@@ -242,18 +301,29 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
         PageRouteBuilder<void>(
           transitionDuration: const Duration(milliseconds: 700),
           pageBuilder: (_, _, _) => const HomeShell(),
-          transitionsBuilder: (_, a, _, child) {
-            final t = Motion.decelerate.transform(a.value);
-            return FadeTransition(
-              opacity: a,
-              child: Transform.scale(scale: 0.9 + 0.1 * t, child: child),
-            );
-          },
+          transitionsBuilder: (_, a, _, child) =>
+              FadeTransition(opacity: a, child: child),
         ),
       );
     } else {
       Navigator.of(context).pop(true);
     }
+  }
+
+  void _toggleLanguage(String language) {
+    if (!_languages.contains(language) && _languages.length >= 3) {
+      showSnack(context, '3 of 3. Tap one to change it.');
+      return;
+    }
+    setState(() {
+      if (!_languages.remove(language)) _languages.add(language);
+    });
+  }
+
+  void _toggleArtist(ArtistSummary artist) {
+    setState(() {
+      if (_artists.remove(artist.id) == null) _artists[artist.id] = artist;
+    });
   }
 
   void _back() {
@@ -281,9 +351,6 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    final progress = (_step + 1) / 3;
-
     // Back goes to the previous step first, with every pick still there.
     return PopScope(
       canPop: _step == 0,
@@ -291,184 +358,245 @@ class _TasteOnboardingScreenState extends State<TasteOnboardingScreen> {
         if (!didPop && !_saving) _back();
       },
       child: ThemedScreen(
-      dark: true,
-      child: Scaffold(
-        body: SafeArea(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+        child: Builder(
+          builder: (context) => Scaffold(
+            body: AppBackdrop(
+              child: SafeArea(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 640),
+                    child: _saving ? _building(context) : _quiz(context),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Shown while the answers are saved.
+  Widget _building(BuildContext context) {
+    final p = context.palette;
+    final names = [for (final a in _artists.values) a.name];
+    final more = names.length - 2;
+    final from = switch (names.length) {
+      0 => '',
+      1 => ' from ${names[0]}',
+      2 => ' from ${names[0]} and ${names[1]}',
+      _ => ' from ${names[0]}, ${names[1]} and $more more',
+    };
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ExcludeSemantics(
+              child: SizedBox(
+                width: 220,
+                height: 64,
+                child: RibbonWave(
+                  active: true,
+                  period: const Duration(milliseconds: 1400),
+                  builder: (context, phase, amplitude, repaint) => CustomPaint(
+                    painter: RibbonPainter(
+                      phase: phase,
+                      amplitude: amplitude,
+                      progress: 1,
+                      rest: p.border,
+                      thickness: 7,
+                      waves: 2,
+                      repaint: repaint,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 24),
+            Semantics(
+              liveRegion: true,
+              child: Text(
+                'Building your mix$from',
+                textAlign: TextAlign.center,
+                style: AppText.display(20, color: p.fg),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _quiz(BuildContext context) {
+    final p = context.palette;
+    final missing = _missing;
+    // Short screens and large text keep the chosen artists in the scroll area.
+    final scaler = MediaQuery.textScalerOf(context);
+    final roomForChips =
+        MediaQuery.sizeOf(context).height >= 560 && scaler.scale(1) <= 1.4;
+    final chips = _step == 1 && _artists.isNotEmpty
+        ? _ChosenArtists(
+            artists: _artists.values.toList(),
+            onRemove: _toggleArtist,
+          )
+        : null;
+
+    final (title, helper) = switch (_step) {
+      0 => (
+        'What do you listen to?',
+        _languages.length >= 3
+            ? '3 of 3. Tap one to change it.'
+            : 'Pick up to 3 languages',
+      ),
+      1 => ('Who do you play most?', 'Pick $_minArtists or more'),
+      // The engine searches with the first three picks only.
+      _ => (
+        'What fits your day?',
+        'Pick at least 1. Your first 3 picks shape your mix.',
+      ),
+    };
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+          child: Row(
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                child: Row(
-                  children: [
-                    if (_step > 0)
-                      IconBtn(
-                        Icons.arrow_back_rounded,
-                        tooltip: 'Back',
-                        onTap: _saving ? null : _back,
-                      )
-                    else if (!widget.replaceWithHome)
-                      IconBtn(
-                        Icons.close_rounded,
-                        tooltip: 'Close',
-                        onTap: () => Navigator.of(context).maybePop(),
-                      ),
-                    const Expanded(
-                      child: ScreenLabel('TASTE // PERSONALIZE'),
-                    ),
-                    TextButton(
-                      onPressed: _saving ? null : _skip,
-                      child: Text(
-                        'Skip',
-                        style: AppText.ui(13, color: p.muted),
-                      ),
-                    ),
-                  ],
+              if (_step > 0) ...[
+                GlassIconButton(
+                  Icons.chevron_left_rounded,
+                  tooltip: 'Back',
+                  onTap: _back,
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    DisplayTitle(
-                      switch (_step) {
-                        0 => 'LANGUAGES',
-                        1 => 'ARTISTS',
-                        _ => 'GENRES',
-                      },
-                      size: 34,
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      switch (_step) {
-                        0 => 'Pick 1–3 languages you listen to most.',
-                        1 => 'Choose 5 or more artists you love.',
-                        _ => 'Tap the moods and genres you enjoy.',
-                      },
-                      style: AppText.ui(13.5, color: p.muted, height: 1.4),
-                    ),
-                    const SizedBox(height: 16),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(4),
-                      child: LinearProgressIndicator(
-                        value: progress,
-                        minHeight: 4,
-                        backgroundColor: p.surface,
-                        color: p.accentText,
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                  ],
+                const SizedBox(width: 12),
+              ] else if (!widget.replaceWithHome) ...[
+                GlassIconButton(
+                  Icons.close_rounded,
+                  tooltip: 'Close',
+                  onTap: () => Navigator.of(context).maybePop(),
                 ),
-              ),
+                const SizedBox(width: 12),
+              ],
               Expanded(
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 280),
-                  // Short steps start under the header, not mid-screen.
-                  layoutBuilder: (current, previous) => Stack(
-                    alignment: Alignment.topCenter,
-                    children: [...previous, ?current],
+                child: Text(
+                  '${_step + 1} of 3',
+                  style: AppText.ui(
+                    14,
+                    weight: FontWeight.w600,
+                    color: p.muted,
                   ),
-                  child: switch (_step) {
-                    0 => _LanguageStep(
-                        key: const ValueKey('lang'),
-                        selected: _languages,
-                        onToggle: (lang) {
-                          setState(() {
-                            if (_languages.contains(lang)) {
-                              _languages.remove(lang);
-                            } else if (_languages.length < 3) {
-                              _languages.add(lang);
-                            } else {
-                              showSnack(context, 'Pick up to 3 languages');
-                            }
-                          });
-                        },
-                      ),
-                    1 => _ArtistStep(
-                        key: const ValueKey('artists'),
-                        loading: _loadingArtists,
-                        searching: _searchingArtists,
-                        searchQuery: _searchQuery,
-                        searchController: _searchController,
-                        suggestions: _suggestions,
-                        searchResults: _searchResults,
-                        selected: _artists,
-                        onSearchChanged: _onArtistSearchChanged,
-                        onRetry: _loadArtists,
-                        onToggle: (artist) {
-                          setState(() {
-                            if (_artists.containsKey(artist.id)) {
-                              _artists.remove(artist.id);
-                            } else {
-                              _artists[artist.id] = artist;
-                            }
-                          });
-                        },
-                      ),
-                    _ => _GenreStep(
-                        key: const ValueKey('genres'),
-                        selected: _genres,
-                        onToggle: (genre) {
-                          setState(() {
-                            if (_genres.contains(genre)) {
-                              _genres.remove(genre);
-                            } else {
-                              _genres.add(genre);
-                            }
-                          });
-                        },
-                      ),
-                  },
                 ),
               ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
-                child: SizedBox(
-                  width: double.infinity,
-                  height: 52,
-                  child: FilledButton(
-                    onPressed: _saving ? null : _next,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: p.accentText,
-                      foregroundColor: AppColors.ink,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                    ),
-                    child: _saving
-                        ? const SizedBox(
-                            width: 22,
-                            height: 22,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : Text(
-                            _step == 2 ? 'Finish' : 'Continue',
-                            style: AppText.ui(
-                              14,
-                              weight: FontWeight.w600,
-                              color: AppColors.ink,
-                            ),
-                          ),
-                  ),
-                ),
+              TextButton(
+                onPressed: _skip,
+                style: TextButton.styleFrom(foregroundColor: p.fg),
+                child: const Text('Skip'),
               ),
             ],
           ),
         ),
-      ),
-      ),
+        Expanded(
+          child: CustomScrollView(
+            // Each step starts at the top.
+            key: ValueKey(_step),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            slivers: [
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                sliver: SliverList.list(
+                  children: [
+                    // Already large: growing it further would push the
+                    // choices off the screen.
+                    MediaQuery.withClampedTextScaling(
+                      maxScaleFactor: 1.3,
+                      child: DisplayTitle(title),
+                    ),
+                    const SizedBox(height: 4),
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        helper,
+                        style: AppText.ui(15, color: p.muted),
+                      ),
+                    ),
+                    if (!roomForChips && chips != null) ...[
+                      const SizedBox(height: 12),
+                      chips,
+                    ],
+                  ],
+                ),
+              ),
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                sliver: switch (_step) {
+                  0 => SliverToBoxAdapter(
+                    child: _LanguageStep(
+                      selected: _languages,
+                      onToggle: _toggleLanguage,
+                    ),
+                  ),
+                  1 => _ArtistStep(
+                    loading: _loadingArtists,
+                    searching: _searchingArtists,
+                    searchQuery: _searchQuery,
+                    searchController: _searchController,
+                    suggestions: _suggestions,
+                    searchResults: _searchResults,
+                    loadError: _loadError,
+                    searchError: _searchError,
+                    selected: _artists,
+                    onSearchChanged: _onArtistSearchChanged,
+                    onRetryLoad: _loadArtists,
+                    onRetrySearch: () =>
+                        unawaited(_performArtistSearch(_searchQuery)),
+                    onSkipStep: _toGenres,
+                    onToggle: _toggleArtist,
+                  ),
+                  _ => SliverToBoxAdapter(
+                    child: _GenreStep(
+                      selected: _genres,
+                      onToggle: (genre) => setState(() {
+                        if (!_genres.remove(genre)) _genres.add(genre);
+                      }),
+                    ),
+                  ),
+                },
+              ),
+            ],
+          ),
+        ),
+        if (roomForChips && chips != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+            child: chips,
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          child: FilledButton(
+            onPressed: missing == null ? _next : null,
+            child: Text(
+              missing ??
+                  switch (_step) {
+                    2 =>
+                      widget.replaceWithHome
+                          ? 'Build my first mix'
+                          : 'Update my mix',
+                    _ => 'Continue',
+                  },
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
 
 class _LanguageStep extends StatelessWidget {
-  const _LanguageStep({
-    super.key,
-    required this.selected,
-    required this.onToggle,
-  });
+  const _LanguageStep({required this.selected, required this.onToggle});
 
   final Set<String> selected;
   final ValueChanged<String> onToggle;
@@ -476,55 +604,132 @@ class _LanguageStep extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return GridView.builder(
-      padding: const EdgeInsets.symmetric(horizontal: 20),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
-        mainAxisSpacing: 10,
-        crossAxisSpacing: 10,
-        childAspectRatio: 2.6,
-      ),
-      itemCount: MusicLanguages.supported.length,
-      itemBuilder: (context, i) {
-        final lang = MusicLanguages.supported[i];
-        final on = selected.contains(lang);
-        return Pressable(
-          onTap: () => onToggle(lang),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 180),
-            decoration: BoxDecoration(
-              color: on ? p.accentText.withValues(alpha: 0.16) : p.surface,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: on ? p.accentText : p.border),
-            ),
-            alignment: Alignment.center,
-            child: Text(
-              MusicLanguages.label(lang),
-              style: AppText.ui(
-                14,
-                weight: FontWeight.w600,
-                color: on ? p.accentText : p.fg,
-              ),
+    final full = selected.length >= 3;
+
+    Widget tile(String language) {
+      final on = selected.contains(language);
+      final quiet = full && !on;
+      return Semantics(
+        button: true,
+        selected: on,
+        child: GlassCard(
+          selected: on,
+          onTap: () => onToggle(language),
+          padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 44),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _nativeNames[language] ?? language,
+                        style: AppText.ui(
+                          16,
+                          weight: FontWeight.w600,
+                          color: quiet ? p.muted : p.fg,
+                        ),
+                      ),
+                      Text(
+                        MusicLanguages.label(language),
+                        style: AppText.ui(13, color: p.muted),
+                      ),
+                    ],
+                  ),
+                ),
+                if (on)
+                  Icon(
+                    Icons.check_circle_outline_rounded,
+                    color: p.accentText,
+                    size: 24,
+                  ),
+              ],
             ),
           ),
+        ),
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // One column when large text would not fit in half the width.
+        final columns =
+            constraints.maxWidth / MediaQuery.textScalerOf(context).scale(1) <
+                240
+            ? 1
+            : 2;
+        const all = MusicLanguages.supported;
+        return Column(
+          spacing: 8,
+          children: [
+            for (var i = 0; i < all.length; i += columns)
+              IntrinsicHeight(
+                child: Row(
+                  spacing: 8,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var j = i; j < i + columns; j++)
+                      Expanded(
+                        child: j < all.length ? tile(all[j]) : const SizedBox(),
+                      ),
+                  ],
+                ),
+              ),
+          ],
         );
       },
     );
   }
 }
 
+/// Chosen artists, each removable with one tap.
+class _ChosenArtists extends StatelessWidget {
+  const _ChosenArtists({required this.artists, required this.onRemove});
+
+  final List<ArtistSummary> artists;
+  final ValueChanged<ArtistSummary> onRemove;
+
+  @override
+  Widget build(BuildContext context) => SingleChildScrollView(
+    scrollDirection: Axis.horizontal,
+    child: Row(
+      spacing: 8,
+      children: [
+        // Newest first, so the latest pick is in view.
+        for (final artist in artists.reversed)
+          Tooltip(
+            message: 'Remove ${artist.name}',
+            child: GlassChip(
+              label: artist.name,
+              icon: Icons.close_rounded,
+              selected: false,
+              onTap: () => onRemove(artist),
+            ),
+          ),
+      ],
+    ),
+  );
+}
+
+/// Search field, then the artist grid or its loading, empty and error states.
 class _ArtistStep extends StatelessWidget {
   const _ArtistStep({
-    super.key,
     required this.loading,
     required this.searching,
     required this.searchQuery,
     required this.searchController,
     required this.suggestions,
     required this.searchResults,
+    required this.loadError,
+    required this.searchError,
     required this.selected,
     required this.onSearchChanged,
-    required this.onRetry,
+    required this.onRetryLoad,
+    required this.onRetrySearch,
+    required this.onSkipStep,
     required this.onToggle,
   });
 
@@ -534,249 +739,247 @@ class _ArtistStep extends StatelessWidget {
   final TextEditingController searchController;
   final List<ArtistSummary> suggestions;
   final List<ArtistSummary> searchResults;
+  final Object? loadError;
+  final Object? searchError;
   final Map<String, ArtistSummary> selected;
   final ValueChanged<String> onSearchChanged;
-  final VoidCallback onRetry;
+  final VoidCallback onRetryLoad;
+  final VoidCallback onRetrySearch;
+  final VoidCallback onSkipStep;
   final ValueChanged<ArtistSummary> onToggle;
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final displayList = searchQuery.isNotEmpty ? searchResults : suggestions;
+    final query = searchQuery.isNotEmpty;
+    final list = query ? searchResults : suggestions;
+    final error = query ? searchError : loadError;
 
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-          child: Container(
-            height: 46,
-            decoration: BoxDecoration(
-              color: p.surface,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: p.border),
-            ),
+    final Widget body;
+    if (query ? searching : loading) {
+      body = const SliverToBoxAdapter(child: LoadingView());
+    } else if (list.isEmpty && (error != null || !query)) {
+      body = SliverToBoxAdapter(
+        child: _Problem(
+          offline: error != null && _isOffline(error),
+          onRetry: query ? onRetrySearch : onRetryLoad,
+          onSkipStep: onSkipStep,
+        ),
+      );
+    } else if (list.isEmpty) {
+      body = SliverToBoxAdapter(
+        child: MessageView(
+          icon: Icons.search_off_rounded,
+          title: 'No artists found for "$searchQuery"',
+          subtitle: 'Try another spelling.',
+        ),
+      );
+    } else {
+      final columns = MediaQuery.textScalerOf(context).scale(1) > 1.4 ? 2 : 3;
+      body = SliverList.builder(
+        itemCount: (list.length / columns).ceil(),
+        itemBuilder: (context, row) => Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 12,
+            children: [
+              for (var i = row * columns; i < (row + 1) * columns; i++)
+                Expanded(
+                  child: i < list.length
+                      ? _ArtistTile(
+                          artist: list[i],
+                          selected: selected.containsKey(list[i].id),
+                          onTap: () => onToggle(list[i]),
+                        )
+                      : const SizedBox(),
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return SliverMainAxisGroup(
+      slivers: [
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 16),
             child: TextField(
               controller: searchController,
               onChanged: onSearchChanged,
-              style: AppText.ui(14, color: p.fg),
+              textInputAction: TextInputAction.search,
+              style: AppText.ui(15, color: p.fg),
               decoration: InputDecoration(
-                hintText: 'Search any artist...',
-                hintStyle: AppText.ui(13.5, color: p.muted),
-                prefixIcon: Icon(Icons.search_rounded, color: p.muted, size: 20),
-                suffixIcon: searchQuery.isNotEmpty
+                hintText: 'Search any artist',
+                prefixIcon: Icon(Icons.search_rounded, color: p.muted),
+                suffixIcon: query
                     ? IconButton(
-                        icon: Icon(Icons.close_rounded, color: p.muted, size: 18),
+                        tooltip: 'Clear',
+                        icon: Icon(Icons.close_rounded, color: p.muted),
                         onPressed: () {
                           searchController.clear();
                           onSearchChanged('');
                         },
                       )
                     : null,
-                border: InputBorder.none,
-                contentPadding: const EdgeInsets.symmetric(vertical: 12),
               ),
             ),
           ),
         ),
-        const SizedBox(height: 8),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 2),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                searchQuery.isNotEmpty
-                    ? 'SEARCH RESULTS'
-                    : 'TOP LANGUAGE ARTISTS',
-                style: AppText.ui(11, weight: FontWeight.w700, color: p.muted),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: selected.length >= 5
-                      ? p.accentText.withValues(alpha: 0.18)
-                      : p.surface,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: selected.length >= 5 ? p.accentText : p.border,
-                  ),
-                ),
-                child: Text(
-                  selected.length >= 5
-                      ? '${selected.length} selected'
-                      : '${selected.length} of 5 selected',
-                  style: AppText.ui(
-                    11,
-                    weight: FontWeight.w600,
-                    color: selected.length >= 5 ? p.accentText : p.muted,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 8),
-        Expanded(
-          child: loading || searching
-              ? const Center(child: CircularProgressIndicator())
-              : displayList.isEmpty
-                  ? searchQuery.isNotEmpty
-                        ? Center(
-                            child: Text(
-                              'No artists found for "$searchQuery"',
-                              style: AppText.ui(13, color: p.muted),
-                              textAlign: TextAlign.center,
-                            ),
-                          )
-                        : SingleChildScrollView(
-                            child: MessageView(
-                              icon: Icons.wifi_off_rounded,
-                              title: "Couldn't load artists",
-                              subtitle: 'Check your connection, or skip for now.',
-                              actionLabel: 'Retry',
-                              onAction: onRetry,
-                            ),
-                          )
-                  : GridView.builder(
-                      padding: const EdgeInsets.symmetric(horizontal: 20),
-                      gridDelegate:
-                          const SliverGridDelegateWithFixedCrossAxisCount(
-                        crossAxisCount: 3,
-                        mainAxisSpacing: 12,
-                        crossAxisSpacing: 12,
-                        childAspectRatio: 0.78,
-                      ),
-                      itemCount: displayList.length,
-                      itemBuilder: (context, i) {
-                        final artist = displayList[i];
-                        final on = selected.containsKey(artist.id);
-                        return Pressable(
-                          onTap: () => onToggle(artist),
-                          child: Column(
-                            children: [
-                              Expanded(
-                                child: Stack(
-                                  children: [
-                                    AnimatedContainer(
-                                      duration: const Duration(milliseconds: 180),
-                                      decoration: BoxDecoration(
-                                        borderRadius: BorderRadius.circular(12),
-                                        border: Border.all(
-                                          color: on
-                                              ? p.accentText
-                                              : Colors.transparent,
-                                          width: 2,
-                                        ),
-                                        boxShadow: on
-                                            ? [
-                                                BoxShadow(
-                                                  color: p.accentText
-                                                      .withValues(alpha: 0.35),
-                                                  blurRadius: 12,
-                                                  offset: const Offset(0, 4),
-                                                ),
-                                              ]
-                                            : null,
-                                      ),
-                                      child: Artwork(
-                                        url: artist.imageUrl,
-                                        radius: 10,
-                                        icon: Icons.person_rounded,
-                                      ),
-                                    ),
-                                    if (on)
-                                      Positioned(
-                                        top: 6,
-                                        right: 6,
-                                        child: Container(
-                                          padding: const EdgeInsets.all(2),
-                                          decoration: BoxDecoration(
-                                            color: p.accentText,
-                                            shape: BoxShape.circle,
-                                          ),
-                                          child: const Icon(
-                                            Icons.check_rounded,
-                                            size: 14,
-                                            color: AppColors.ink,
-                                          ),
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                artist.name,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                textAlign: TextAlign.center,
-                                style: AppText.ui(
-                                  11.5,
-                                  weight:
-                                      on ? FontWeight.w700 : FontWeight.w500,
-                                  color: on ? p.accentText : p.fg,
-                                ),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
-                    ),
-        ),
+        body,
       ],
     );
   }
 }
 
-class _GenreStep extends StatelessWidget {
-  const _GenreStep({
-    super.key,
-    required this.selected,
-    required this.onToggle,
+/// Artists could not be loaded: retry, or go on without them.
+class _Problem extends StatelessWidget {
+  const _Problem({
+    required this.offline,
+    required this.onRetry,
+    required this.onSkipStep,
   });
+
+  final bool offline;
+  final VoidCallback onRetry;
+  final VoidCallback onSkipStep;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 24),
+      child: Column(
+        children: [
+          Icon(
+            offline ? Icons.wifi_off_rounded : Icons.error_outline_rounded,
+            size: 36,
+            color: p.muted,
+          ),
+          const SizedBox(height: 12),
+          Text(
+            offline ? 'No internet' : "Couldn't load artists",
+            textAlign: TextAlign.center,
+            style: AppText.display(18, color: p.fg),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'You can pick artists later in Settings.',
+            textAlign: TextAlign.center,
+            style: AppText.ui(15, color: p.muted),
+          ),
+          const SizedBox(height: 16),
+          OutlinedButton(onPressed: onRetry, child: const Text('Try again')),
+          const SizedBox(height: 8),
+          TextButton(
+            onPressed: onSkipStep,
+            child: const Text('Skip this step'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ArtistTile extends StatelessWidget {
+  const _ArtistTile({
+    required this.artist,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final ArtistSummary artist;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: Pressable(
+        onTap: onTap,
+        child: Column(
+          children: [
+            AspectRatio(
+              aspectRatio: 1,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(3),
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: selected ? p.accentText : Colors.transparent,
+                        width: 2,
+                      ),
+                    ),
+                    child: ExcludeSemantics(
+                      child: Artwork(
+                        url: artist.imageUrl,
+                        circle: true,
+                        icon: Icons.person_rounded,
+                      ),
+                    ),
+                  ),
+                  if (selected)
+                    Align(
+                      alignment: Alignment.topRight,
+                      child: Container(
+                        padding: const EdgeInsets.all(3),
+                        decoration: BoxDecoration(
+                          color: p.accent,
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          Icons.check_rounded,
+                          size: 16,
+                          color: p.onAccent,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              artist.name,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: AppText.ui(
+                13,
+                weight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? p.accentText : p.fg,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _GenreStep extends StatelessWidget {
+  const _GenreStep({required this.selected, required this.onToggle});
 
   final Set<String> selected;
   final ValueChanged<String> onToggle;
 
   @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-    return SingleChildScrollView(
-      padding: const EdgeInsets.symmetric(horizontal: 20),
-      child: Wrap(
-        spacing: 10,
-        runSpacing: 10,
-        children: [
-          for (final genre in TasteOnboardingScreen.genres)
-            Pressable(
-              onTap: () => onToggle(genre),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 12,
-                ),
-                decoration: BoxDecoration(
-                  color: selected.contains(genre)
-                      ? p.accentText.withValues(alpha: 0.16)
-                      : p.surface,
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(
-                    color: selected.contains(genre) ? p.accentText : p.border,
-                  ),
-                ),
-                child: Text(
-                  genre,
-                  style: AppText.ui(
-                    13.5,
-                    weight: FontWeight.w600,
-                    color: selected.contains(genre) ? p.accentText : p.fg,
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
+  Widget build(BuildContext context) => Wrap(
+    spacing: 8,
+    runSpacing: 8,
+    children: [
+      for (final genre in TasteOnboardingScreen.genres)
+        GlassChip(
+          label: genre,
+          selected: selected.contains(genre),
+          onTap: () => onToggle(genre),
+        ),
+    ],
+  );
 }

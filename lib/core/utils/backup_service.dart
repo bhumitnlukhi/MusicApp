@@ -10,7 +10,11 @@ import '../../state/stream_quality_controller.dart';
 
 /// JSON export & import service for local user data (likes, playlists, history, EQ, preferences).
 class BackupService {
-  static const String version = '1.4.0';
+  /// App version written into the file. Keep in step with pubspec.yaml.
+  static const String version = '1.5.0';
+
+  /// Layout of the file. Files without it are format 1.
+  static const int formatVersion = 2;
 
   /// Serializes all local library state into a portable JSON string.
   static String exportBackupJson(BuildContext context) {
@@ -21,10 +25,13 @@ class BackupService {
 
     final data = <String, dynamic>{
       'version': version,
+      'formatVersion': formatVersion,
       'exportedAt': DateTime.now().toIso8601String(),
       'likedTracks': library.liked.map((t) => t.toJson()).toList(),
       'playlists': library.playlists.map((p) => p.toJson()).toList(),
       'recentTracks': library.recent.map((t) => t.toJson()).toList(),
+      'savedAlbums': library.savedAlbums.map((a) => a.toJson()).toList(),
+      'followedArtists': library.followedArtists.map((a) => a.toJson()).toList(),
       'equalizer': {
         'enabled': eq.enabled,
         'preset': eq.preset.name,
@@ -51,32 +58,14 @@ class BackupService {
       final quality = context.read<StreamQualityController>();
       final searchHistory = context.read<SearchHistoryStore>();
 
-      // Restore Liked Tracks
-      final likedList = parsed['likedTracks'] as List<dynamic>?;
-      if (likedList != null) {
-        for (final item in likedList) {
-          if (item is Map<String, dynamic>) {
-            final track = Track.fromJson(item);
-            if (!library.isLiked(track.id)) {
-              library.toggleLike(track);
-            }
-          }
-        }
-      }
-
-      // Restore Playlists
-      final playlistsList = parsed['playlists'] as List<dynamic>?;
-      if (playlistsList != null) {
-        for (final item in playlistsList) {
-          if (item is Map<String, dynamic>) {
-            final playlist = UserPlaylist.fromJson(item);
-            final created = library.createPlaylist(playlist.name);
-            for (final track in playlist.tracks) {
-              library.addToPlaylist(created.id, track);
-            }
-          }
-        }
-      }
+      // Library. Everything is parsed first, so a broken file changes nothing.
+      library.merge(
+        liked: _readList(parsed['likedTracks'], Track.fromJson),
+        playlists: _readList(parsed['playlists'], UserPlaylist.fromJson),
+        recent: _readList(parsed['recentTracks'], Track.fromJson),
+        albums: _readList(parsed['savedAlbums'], AlbumSummary.fromJson),
+        artists: _readList(parsed['followedArtists'], ArtistSummary.fromJson),
+      );
 
       // Restore Equalizer
       final eqMap = parsed['equalizer'] as Map<String, dynamic>?;
@@ -90,6 +79,12 @@ class BackupService {
             orElse: () => EqualizerPreset.flat,
           );
           await eq.setPreset(preset);
+          final gains = eqMap['gains'] as List<dynamic>?;
+          if (preset == EqualizerPreset.custom && gains != null) {
+            for (var i = 0; i < gains.length; i++) {
+              await eq.setBandGain(i, (gains[i] as num).toDouble());
+            }
+          }
         }
       }
 
@@ -106,7 +101,8 @@ class BackupService {
       // Restore Search History
       final historyList = parsed['searchHistory'] as List<dynamic>?;
       if (historyList != null) {
-        for (final q in historyList) {
+        // addSearch puts each one on top, so add the oldest first.
+        for (final q in historyList.reversed) {
           if (q is String) {
             await searchHistory.addSearch(q);
           }
@@ -119,4 +115,12 @@ class BackupService {
       return false;
     }
   }
+
+  static List<T> _readList<T>(
+    Object? raw,
+    T Function(Map<String, dynamic>) fromJson,
+  ) => [
+    for (final item in (raw as List<dynamic>?) ?? const [])
+      if (item is Map<String, dynamic>) fromJson(item),
+  ];
 }

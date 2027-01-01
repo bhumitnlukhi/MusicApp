@@ -3,253 +3,167 @@ import 'package:provider/provider.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../state/equalizer_controller.dart';
-import 'motion.dart';
+import 'common.dart';
+import 'glass.dart';
 
-/// Bottom sheet dialog for adjusting the 5-band Equalizer and presets.
+/// Bottom sheet for the 5-band equalizer and its presets.
 class EqualizerSheet extends StatelessWidget {
   const EqualizerSheet({super.key});
 
-  static Future<void> show(BuildContext context) {
-    return showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) => const EqualizerSheet(),
-    );
-  }
+  static Future<void> show(BuildContext context) => showGlassSheet<void>(
+    context,
+    title: 'Equalizer',
+    builder: (_) => const EqualizerSheet(),
+  );
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
     final eq = context.watch<EqualizerController>();
+    final gains = eq.gains;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: p.surface,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        border: Border.all(color: p.border),
-      ),
-      padding: EdgeInsets.fromLTRB(
-        20,
-        16,
-        20,
-        MediaQuery.paddingOf(context).bottom + 20,
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Drag handle
-          Center(
-            child: Container(
-              width: 36,
-              height: 4,
-              decoration: BoxDecoration(
-                color: p.muted.withValues(alpha: 0.4),
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          // Header Row
-          Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        MergeSemantics(
+          child: Row(
             children: [
-              Icon(Icons.equalizer_rounded, color: p.accentText, size: 24),
-              const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'AUDIO EQUALIZER',
-                  style: AppText.ui(
-                    16,
-                    weight: FontWeight.w800,
-                    color: p.fg,
-                    letterSpacing: 1.2,
-                  ),
+                  eq.enabled ? 'Equalizer on' : 'Equalizer off',
+                  style: AppText.ui(15, color: p.muted),
                 ),
               ),
-              Switch(
-                value: eq.enabled,
-                activeThumbColor: p.accentText,
-                onChanged: eq.setEnabled,
-              ),
+              Switch(value: eq.enabled, onChanged: eq.setEnabled),
             ],
           ),
-          const SizedBox(height: 14),
-
-          // Preset Chips Carousel
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                for (final preset in EqualizerPreset.values)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: Pressable(
-                      onTap: eq.enabled ? () => eq.setPreset(preset) : null,
-                      child: AnimatedContainer(
-                        duration: Motion.medium,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          color: eq.preset == preset && eq.enabled
-                              ? p.accent.withValues(alpha: 0.2)
-                              : p.bg,
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(
-                            color: eq.preset == preset && eq.enabled
-                                ? p.accent
-                                : p.border,
-                            width: 1.5,
-                          ),
-                        ),
-                        child: Text(
-                          preset.label,
-                          style: AppText.ui(
-                            12.5,
-                            weight: eq.preset == preset && eq.enabled
-                                ? FontWeight.w700
-                                : FontWeight.w500,
-                            color: eq.preset == preset && eq.enabled
-                                ? p.accentText
-                                : p.muted,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 20),
-
-          // 5-Band Equalizer Sliders
-          Opacity(
-            opacity: eq.enabled ? 1.0 : 0.4,
-            child: IgnorePointer(
-              ignoring: !eq.enabled,
-              child: Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: p.bg,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: p.border),
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    for (var i = 0; i < equalizerBands.length; i++)
-                      _BandSliderColumn(
-                        band: equalizerBands[i],
-                        gainDb: eq.gains[i],
-                        onChanged: (val) => eq.setBandGain(i, val),
-                      ),
-                  ],
-                ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          children: [
+            for (final preset in EqualizerPreset.values)
+              GlassChip(
+                label: preset.label,
+                selected: eq.preset == preset,
+                icon: eq.preset == preset ? Icons.check_rounded : null,
+                onTap: eq.enabled ? () => eq.setPreset(preset) : null,
               ),
-            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        GlassCard(
+          radius: 20,
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              // Large text does not fit five columns: use rows instead.
+              final columns =
+                  constraints.maxWidth / equalizerBands.length >=
+                  MediaQuery.textScalerOf(context).scale(48);
+              final bands = [
+                for (var i = 0; i < equalizerBands.length; i++)
+                  _Band(
+                    band: equalizerBands[i],
+                    gain: gains[i],
+                    vertical: columns,
+                    onChanged: eq.enabled ? (v) => eq.setBandGain(i, v) : null,
+                  ),
+              ];
+              return columns
+                  ? Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [for (final b in bands) Expanded(child: b)],
+                    )
+                  : Column(children: bands);
+            },
           ),
-
-          const SizedBox(height: 16),
-          // Footer Actions
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              TextButton.icon(
-                onPressed: eq.enabled ? eq.reset : null,
-                icon: Icon(Icons.refresh_rounded, size: 16, color: p.muted),
-                label: Text(
-                  'RESET TO FLAT',
-                  style: AppText.ui(
-                    12,
-                    weight: FontWeight.w600,
-                    color: p.muted,
-                  ),
-                ),
-              ),
-              ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: p.accent,
-                  foregroundColor: AppColors.ink,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
+        ),
+        const SizedBox(height: 16),
+        Row(
+          children: [
+            OutlinedButton(
+              onPressed: eq.enabled ? eq.reset : null,
+              child: const Text('Reset'),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: FilledButton(
                 onPressed: () => Navigator.of(context).pop(),
-                child: Text(
-                  'DONE',
-                  style: AppText.ui(13, weight: FontWeight.w700),
-                ),
+                child: const Text('Done'),
               ),
-            ],
-          ),
-        ],
-      ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }
 
-class _BandSliderColumn extends StatelessWidget {
-  const _BandSliderColumn({
+class _Band extends StatelessWidget {
+  const _Band({
     required this.band,
-    required this.gainDb,
+    required this.gain,
+    required this.vertical,
     required this.onChanged,
   });
 
   final EqualizerBandInfo band;
-  final double gainDb;
-  final ValueChanged<double> onChanged;
+  final double gain;
+  final bool vertical;
+  final ValueChanged<double>? onChanged;
+
+  static String _db(double gain) {
+    final n = gain.toStringAsFixed(gain == gain.roundToDouble() ? 0 : 1);
+    return '${gain > 0 ? '+' : ''}$n dB';
+  }
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final gainText = '${gainDb >= 0 ? "+" : ""}${gainDb.toStringAsFixed(1)}';
+    final value = Text(
+      _db(gain),
+      style: AppText.ui(13, color: gain == 0 ? p.muted : p.accentText),
+    );
+    final frequency = Text(
+      band.frequencyLabel,
+      style: AppText.ui(13, weight: FontWeight.w600, color: p.fg),
+    );
+    final slider = Slider(
+      value: gain,
+      min: -12,
+      max: 12,
+      onChanged: onChanged,
+      semanticFormatterCallback: (v) =>
+          '${band.name}, ${band.frequencyLabel}, ${_db(v)}',
+    );
 
+    if (!vertical) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              spacing: 8,
+              children: [frequency, value],
+            ),
+            slider,
+          ],
+        ),
+      );
+    }
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(
-          gainText,
-          style: AppText.mono(
-            10,
-            weight: FontWeight.w600,
-            color: gainDb != 0 ? p.accentText : p.muted,
-          ),
-        ),
-        const SizedBox(height: 8),
+        FittedBox(fit: BoxFit.scaleDown, child: value),
         SizedBox(
-          height: 140,
-          child: RotatedBox(
-            quarterTurns: 3,
-            child: SliderTheme(
-              data: SliderThemeData(
-                trackHeight: 4,
-                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
-                overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
-                activeTrackColor: p.accent,
-                inactiveTrackColor: p.border,
-                thumbColor: p.accent,
-              ),
-              child: Slider(
-                value: gainDb,
-                min: -12.0,
-                max: 12.0,
-                onChanged: onChanged,
-              ),
-            ),
-          ),
+          height: 150,
+          width: 48,
+          child: RotatedBox(quarterTurns: 3, child: slider),
         ),
-        const SizedBox(height: 8),
-        Text(
-          band.frequencyLabel,
-          style: AppText.ui(11, weight: FontWeight.w700, color: p.fg),
-        ),
-        Text(
-          band.name,
-          style: AppText.ui(9.5, color: p.muted),
-        ),
+        FittedBox(fit: BoxFit.scaleDown, child: frequency),
       ],
     );
   }

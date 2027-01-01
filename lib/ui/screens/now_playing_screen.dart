@@ -12,17 +12,20 @@ import '../../state/library_controller.dart';
 import '../../state/player_controller.dart';
 import '../../state/sleep_timer_controller.dart';
 import '../navigation.dart';
+import '../voice/voice_button.dart';
 import '../widgets/audio_spectrum_visualizer.dart';
 import '../widgets/common.dart';
 import '../widgets/equalizer_sheet.dart';
+import '../widgets/explainability_bottom_sheet.dart';
+import '../widgets/glass.dart';
 import '../widgets/motion.dart';
+import '../widgets/playback_speed_sheet.dart';
+import '../widgets/ribbon.dart';
 import '../widgets/sleep_timer_dialog.dart';
 import '../widgets/track_tile.dart';
-import '../widgets/waveform_seek_bar.dart';
+import 'queue_screen.dart';
 
-/// Full-screen player (dark): a living mood backdrop, 3D artwork you can
-/// swipe like a card to skip, the waveform scrubber, transport controls and
-/// a pull-up handle for lyrics. Drag down anywhere to close.
+/// Full-screen player over the song's colors. Drag down anywhere to close.
 class NowPlayingScreen extends StatefulWidget {
   const NowPlayingScreen({super.key});
 
@@ -57,33 +60,22 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     final track = player.current;
 
     return ThemedScreen(
-      dark: true,
+      songColors: true,
       child: Builder(
         builder: (context) {
+          final p = context.palette;
           if (track == null) {
             // Queue was cleared while this screen was open.
             return Scaffold(
-              body: SafeArea(
-                child: Column(
-                  children: [
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: IconBtn(
-                        Icons.keyboard_arrow_down_rounded,
-                        size: 28,
-                        tooltip: 'Close',
-                        onTap: () => Navigator.pop(context),
-                      ),
-                    ),
-                    const Expanded(
-                      child: Center(
-                        child: MessageView(
-                          icon: Icons.music_off_rounded,
-                          title: 'Nothing playing',
-                        ),
-                      ),
-                    ),
-                  ],
+              body: AppBackdrop(
+                child: SafeArea(
+                  child: MessageView(
+                    icon: Icons.music_off_rounded,
+                    title: 'Nothing playing',
+                    subtitle: 'Pick a song to start listening.',
+                    actionLabel: 'Close',
+                    onAction: () => Navigator.pop(context),
+                  ),
                 ),
               ),
             );
@@ -100,6 +92,10 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                     imageUrl: track.imageUrl,
                     animate: player.isPlaying,
                   ),
+                  // Keeps text readable over any cover.
+                  ColoredBox(
+                    color: p.bg.withValues(alpha: p.isDark ? 0.5 : 0.62),
+                  ),
                   SafeArea(
                     child: _PlayerLayout(player: player, track: track),
                   ),
@@ -113,8 +109,8 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
   }
 }
 
-/// Lays the player out to fit any screen: the artwork takes whatever height
-/// is left; on very short screens everything scrolls instead.
+/// Portrait: cover above the controls. Landscape: cover beside them.
+/// Tablet: the player with the queue next to it.
 class _PlayerLayout extends StatefulWidget {
   const _PlayerLayout({required this.player, required this.track});
 
@@ -128,41 +124,83 @@ class _PlayerLayout extends StatefulWidget {
 class _PlayerLayoutState extends State<_PlayerLayout> {
   bool _showVisualizer = false;
 
-  void _showSpeedDialog(BuildContext context) {
-    final p = context.palette;
-    final player = widget.player;
-    showDialog<void>(
-      context: context,
-      builder: (dialog) {
-        return AlertDialog(
-          backgroundColor: p.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: p.border),
+  void _toggleVisualizer() =>
+      setState(() => _showVisualizer = !_showVisualizer);
+
+  Future<void> _showOptions() {
+    final track = widget.track;
+    // The screen stays mounted after the sheet closes.
+    VoidCallback open(BuildContext sheet, VoidCallback next) => () {
+      Navigator.of(sheet).pop();
+      if (mounted) next();
+    };
+
+    return showGlassSheet<void>(
+      context,
+      title: 'Playback options',
+      subtitle: '${track.title} · ${track.artist}',
+      builder: (sheet) {
+        final eq = sheet.watch<EqualizerController>();
+        final timer = sheet.watch<SleepTimerController>();
+        final player = sheet.watch<PlayerController>();
+        final remaining = timer.remaining;
+        final rows = [
+          if (EqualizerController.isSupported)
+            _Option(
+              Icons.tune_rounded,
+              'Equalizer',
+              value: eq.enabled ? eq.preset.label : 'Off',
+              onTap: open(sheet, () => EqualizerSheet.show(context)),
+            ),
+          _Option(
+            Icons.bedtime_outlined,
+            'Sleep timer',
+            value: timer.isEndOfTrack
+                ? 'End of song'
+                : remaining != null
+                ? '${formatDuration(remaining)} left'
+                : 'Off',
+            onTap: open(sheet, () => SleepTimerDialog.show(context)),
           ),
-          title: Text(
-            'Playback Speed',
-            style: AppText.ui(18, weight: FontWeight.w700, color: p.fg),
+          _Option(
+            Icons.speed_rounded,
+            'Speed',
+            value: speedLabel(player.speed),
+            onTap: open(sheet, () => showPlaybackSpeedSheet(context)),
           ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final speed in [0.5, 0.8, 1.0, 1.25, 1.5, 2.0])
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(
-                    '${speed}x',
-                    style: AppText.ui(14, color: p.fg, weight: FontWeight.w600),
-                  ),
-                  trailing: (player.speed - speed).abs() < 0.01
-                      ? Icon(Icons.check_circle_rounded, color: p.accentText)
-                      : null,
-                  onTap: () {
-                    player.setSpeed(speed);
-                    Navigator.of(dialog).pop();
-                  },
-                ),
-            ],
+          _Option(
+            Icons.waves_rounded,
+            'Visualizer',
+            value: _showVisualizer ? 'On' : 'Off',
+            onTap: open(sheet, _toggleVisualizer),
+          ),
+          _Option(
+            Icons.help_outline_rounded,
+            'Why this song?',
+            onTap: open(sheet, () => showWhyThisSong(context, track)),
+          ),
+          _Option(
+            Icons.playlist_add_rounded,
+            'Add to playlist',
+            onTap: open(sheet, () => showAddToPlaylist(context, track)),
+          ),
+          _Option(
+            Icons.more_horiz_rounded,
+            'More for this song',
+            onTap: open(sheet, () => showTrackActions(context, track)),
+          ),
+        ];
+        return GlassCard(
+          child: Material(
+            type: MaterialType.transparency,
+            child: Column(
+              children: [
+                for (final (i, row) in rows.indexed) ...[
+                  if (i > 0) const Divider(),
+                  row,
+                ],
+              ],
+            ),
           ),
         );
       },
@@ -173,276 +211,349 @@ class _PlayerLayoutState extends State<_PlayerLayout> {
   Widget build(BuildContext context) {
     final p = context.palette;
     final player = widget.player;
+    final size = MediaQuery.sizeOf(context);
+    // A phone on its side: everything is packed tighter to fit.
+    final short = size.width > size.height && size.height < 500;
     final track = widget.track;
     final liked = context.select<LibraryController, bool>(
       (l) => l.isLiked(track.id),
     );
-    final sleepTimer = context.watch<SleepTimerController>();
-    final eq = context.watch<EqualizerController>();
+    final (label, from) = track.album.isEmpty
+        ? ('Artist', track.artist)
+        : ('Album', track.album);
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final isLandscape = constraints.maxWidth > constraints.maxHeight;
-        final compact = constraints.maxHeight < 600;
-        final artwork = Padding(
-          padding: const EdgeInsets.fromLTRB(28, 12, 28, 0),
-          child: _showVisualizer
-              ? Center(
-                  child: AudioSpectrumVisualizer(
-                    isPlaying: player.isPlaying,
-                    trackId: track.id,
-                    barCount: 36,
-                    height: 240,
-                  ),
-                )
-              : _ArtworkStage(player: player, track: track),
-        );
-
-        final topBar = Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          child: Row(
-            children: [
-              IconBtn(
-                Icons.keyboard_arrow_down_rounded,
-                size: 30,
-                tooltip: 'Close',
-                onTap: () => Navigator.pop(context),
-              ),
-              Expanded(
-                child: Column(
-                  children: [
-                    Text(
-                      'NOW PLAYING',
-                      style: AppText.ui(
-                        10,
-                        weight: FontWeight.w700,
-                        color: p.fg.withValues(alpha: 0.7),
-                        letterSpacing: 2,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      track.album.isEmpty ? track.artist : track.album,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppText.ui(
-                        12,
-                        weight: FontWeight.w600,
-                        color: p.fg,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              IconBtn(
-                eq.enabled ? Icons.equalizer_rounded : Icons.equalizer_outlined,
-                tooltip: 'Equalizer',
-                color: eq.enabled ? p.accent : p.fg,
-                onTap: () => EqualizerSheet.show(context),
-              ),
-              IconBtn(
-                sleepTimer.isActive ? Icons.bedtime_rounded : Icons.bedtime_outlined,
-                tooltip: 'Sleep Timer',
-                color: sleepTimer.isActive ? p.accent : p.fg,
-                onTap: () => SleepTimerDialog.show(context),
-              ),
-              IconBtn(
-                _showVisualizer ? Icons.graphic_eq_rounded : Icons.image_outlined,
-                tooltip: 'Toggle Visualizer Mode',
-                color: _showVisualizer ? p.accent : p.fg,
-                onTap: () => setState(() => _showVisualizer = !_showVisualizer),
-              ),
-              IconBtn(
-                Icons.speed_rounded,
-                tooltip: 'Playback Speed (${player.speed.toStringAsFixed(1)}x)',
-                color: player.speed != 1.0 ? p.accent : p.fg,
-                onTap: () => _showSpeedDialog(context),
-              ),
-              IconBtn(
-                Icons.more_vert_rounded,
-                tooltip: 'More',
-                onTap: () => showTrackActions(context, track),
-              ),
-            ],
+    final topBar = Padding(
+      padding: EdgeInsets.fromLTRB(16, short ? 4 : 8, 16, short ? 4 : 8),
+      child: Row(
+        children: [
+          GlassIconButton(
+            Icons.keyboard_arrow_down_rounded,
+            tooltip: 'Close',
+            onTap: () => Navigator.pop(context),
           ),
-        );
-
-        final titleRow = Padding(
-          padding: const EdgeInsets.fromLTRB(28, 28, 18, 0),
-          child: Row(
-            children: [
-              Expanded(
-                child: AnimatedSwitcher(
-                  duration: Motion.slow,
-                  switchInCurve: Motion.decelerate,
-                  transitionBuilder: (child, a) => FadeTransition(
-                    opacity: a,
-                    child: SlideTransition(
-                      position: Tween(
-                        begin: const Offset(0.15, 0),
-                        end: Offset.zero,
-                      ).animate(a),
-                      child: child,
-                    ),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Column(
+                children: [
+                  Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppText.ui(13, color: p.muted),
                   ),
-                  layoutBuilder: (current, previous) => Stack(
-                    alignment: Alignment.centerLeft,
-                    children: [...previous, ?current],
+                  Text(
+                    from,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppText.ui(15, weight: FontWeight.w600, color: p.fg),
                   ),
-                  child: GestureDetector(
-                    key: ValueKey(track.id),
-                    onTap: track.artistId == null
-                        ? null
-                        : () => context.openArtist(track.artistId!),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          track.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppText.ui(
-                            23,
-                            weight: FontWeight.w800,
-                            color: p.fg,
-                            letterSpacing: -0.3,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          track.artist,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppText.ui(
-                            14,
-                            weight: FontWeight.w500,
-                            color: p.fg.withValues(alpha: 0.65),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              HeartButton(
-                liked: liked,
-                size: 28,
-                onTap: () =>
-                    context.read<LibraryController>().toggleLike(track),
-              ),
-            ],
-          ),
-        );
-
-        final scrubber = RepaintBoundary(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(28, 18, 28, 0),
-            child: StreamBuilder<Duration>(
-              stream: player.positionStream,
-              builder: (context, snap) => WaveformSeekBar(
-                seed: track.id,
-                position: snap.data ?? player.position,
-                duration: player.duration,
-                onSeek: player.seek,
-                playing: player.isPlaying,
+                ],
               ),
             ),
           ),
+          GlassIconButton(
+            Icons.more_vert_rounded,
+            tooltip: 'More',
+            onTap: _showOptions,
+          ),
+        ],
+      ),
+    );
+
+    final artwork = _showVisualizer
+        ? RibbonVisualizer(playing: player.isPlaying, onTap: _toggleVisualizer)
+        : _ArtworkStage(player: player, track: track);
+
+    final titleRow = Row(
+      children: [
+        Expanded(
+          child: AnimatedSwitcher(
+            duration: Motion.slow,
+            switchInCurve: Motion.decelerate,
+            layoutBuilder: (current, previous) => Stack(
+              alignment: Alignment.centerLeft,
+              children: [...previous, ?current],
+            ),
+            child: GestureDetector(
+              key: ValueKey(track.id),
+              behavior: HitTestBehavior.opaque,
+              onTap: track.artistId == null
+                  ? null
+                  : () => context.openArtist(track.artistId!),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    track.title,
+                    maxLines: short ? 1 : 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppText.display(short ? 22 : 24, color: p.fg),
+                    // Keeps the controls on screen with very large text.
+                    textScaler: MediaQuery.textScalerOf(
+                      context,
+                    ).clamp(maxScaleFactor: 1.4),
+                  ),
+                  Text(
+                    track.artist,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppText.ui(16, color: p.muted),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        HeartButton(
+          liked: liked,
+          size: 28,
+          onTap: () => context.read<LibraryController>().toggleLike(track),
+        ),
+      ],
+    );
+
+    final seekBar = RepaintBoundary(
+      child: StreamBuilder<Duration>(
+        stream: player.positionStream,
+        builder: (context, snap) => RibbonSeekBar(
+          position: snap.data ?? player.position,
+          duration: player.duration,
+          onSeek: player.seek,
+          playing: player.isPlaying,
+        ),
+      ),
+    );
+
+    final voice = voiceSupported(context);
+
+    Widget pageButton(String label, IconData icon, VoidCallback onTap) =>
+        LayoutBuilder(
+          builder: (context, box) {
+            // Beside the microphone on a narrow phone, the words come first.
+            final scale = math.max(
+              1.0,
+              MediaQuery.textScalerOf(context).scale(16) / 16,
+            );
+            final tight = voice && box.maxWidth < 132 * scale;
+            final text = Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            );
+            return OutlinedButton(
+              style: tight
+                  ? OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    )
+                  : null,
+              onPressed: onTap,
+              child: tight
+                  ? FittedBox(fit: BoxFit.scaleDown, child: text)
+                  : Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(icon, size: 20),
+                        const SizedBox(width: 8),
+                        Flexible(child: text),
+                      ],
+                    ),
+            );
+          },
         );
 
-        final transport = Padding(
-          padding: const EdgeInsets.fromLTRB(20, 14, 20, 18),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    final pages = GestureDetector(
+      onVerticalDragEnd: (d) {
+        if ((d.primaryVelocity ?? 0) < -200) context.openLyrics();
+      },
+      child: Row(
+        children: [
+          Expanded(
+            child: pageButton(
+              'Lyrics',
+              Icons.lyrics_outlined,
+              context.openLyrics,
+            ),
+          ),
+          if (voice) ...[
+            const SizedBox(width: 8),
+            const VoiceButton(),
+            const SizedBox(width: 8),
+          ] else
+            const SizedBox(width: 12),
+          Expanded(
+            child: pageButton(
+              'Queue',
+              Icons.queue_music_rounded,
+              context.openQueue,
+            ),
+          ),
+        ],
+      ),
+    );
+
+    final controls = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        titleRow,
+        SizedBox(height: short ? 0 : 8),
+        seekBar,
+        SizedBox(height: short ? 0 : 4),
+        PlayerTransport(playSize: short ? 56 : 76),
+        SizedBox(height: short ? 4 : 12),
+        pages,
+      ],
+    );
+
+    // Cover as large as the height allows, controls below. Scrolls when the
+    // screen is too short for both.
+    Widget stacked(BuildContext context, BoxConstraints box) {
+      final controlsHeight =
+          232 + MediaQuery.textScalerOf(context).scale(86).toDouble();
+      final side = math.max(
+        144.0,
+        math.min(box.maxWidth - 48, box.maxHeight - controlsHeight - 16),
+      );
+      return FitScrollView(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: box.maxHeight),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: [
-              _ToggleIcon(
-                icon: Icons.shuffle_rounded,
-                tooltip: 'Shuffle',
-                active: player.shuffleEnabled,
-                onTap: player.toggleShuffle,
-              ),
-              _SkipButton(
-                icon: Icons.skip_previous_rounded,
-                tooltip: 'Previous',
-                onTap: player.previous,
-              ),
-              _BigPlayButton(player: player),
-              _SkipButton(
-                icon: Icons.skip_next_rounded,
-                tooltip: 'Next',
-                onTap: player.next,
-              ),
-              _ToggleIcon(
-                icon: player.loopMode == LoopMode.one
-                    ? Icons.repeat_one_rounded
-                    : Icons.repeat_rounded,
-                tooltip: 'Repeat',
-                active: player.loopMode != LoopMode.off,
-                onTap: player.cycleRepeat,
+              SizedBox.square(dimension: side, child: artwork),
+              Padding(
+                // The microphone makes the last row a little taller.
+                padding: EdgeInsets.symmetric(
+                  horizontal: 24,
+                  vertical: voice && box.maxHeight < 520 ? 4 : 12,
+                ),
+                child: controls,
               ),
             ],
           ),
+        ),
+      );
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final tablet =
+            constraints.maxWidth >= 700 && constraints.maxHeight >= 500;
+        final landscape =
+            !tablet && constraints.maxWidth > constraints.maxHeight;
+        return Column(
+          children: [
+            topBar,
+            Expanded(
+              child: tablet
+                  ? Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(child: LayoutBuilder(builder: stacked)),
+                        const Expanded(child: _UpNextCard()),
+                      ],
+                    )
+                  : landscape
+                  ? Row(
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 0, 8, 8),
+                          child: AspectRatio(aspectRatio: 1, child: artwork),
+                        ),
+                        Expanded(
+                          child: Center(
+                            child: SingleChildScrollView(
+                              physics: const ClampingScrollPhysics(),
+                              padding: const EdgeInsets.fromLTRB(8, 0, 16, 4),
+                              child: controls,
+                            ),
+                          ),
+                        ),
+                      ],
+                    )
+                  : LayoutBuilder(builder: stacked),
+            ),
+          ],
         );
-
-        final bottomHandle = _BottomHandle(
-          onLyrics: context.openLyrics,
-          onQueue: context.openQueue,
-        );
-
-        if (isLandscape) {
-          return Row(
-            children: [
-              Expanded(
-                child: Column(
-                  children: [
-                    topBar,
-                    Expanded(child: artwork),
-                  ],
-                ),
-              ),
-              Expanded(
-                child: SingleChildScrollView(
-                  physics: const BouncingScrollPhysics(),
-                  child: Column(
-                    children: [
-                      titleRow,
-                      scrubber,
-                      transport,
-                      bottomHandle,
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          );
-        }
-
-        final children = <Widget>[
-          topBar,
-          if (compact)
-            SizedBox(
-              height: math.min(constraints.maxWidth - 56, 300),
-              child: artwork,
-            )
-          else
-            Expanded(child: artwork),
-          titleRow,
-          scrubber,
-          transport,
-          bottomHandle,
-        ];
-
-        final column = Column(children: children);
-        return compact
-            ? SingleChildScrollView(
-                physics: const ClampingScrollPhysics(),
-                child: column,
-              )
-            : column;
       },
     );
   }
+}
+
+class _Option extends StatelessWidget {
+  const _Option(this.icon, this.label, {required this.onTap, this.value});
+
+  final IconData icon;
+  final String label;
+  final String? value;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Semantics(
+      button: true,
+      child: InkWell(
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 52),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Row(
+              children: [
+                Icon(icon, size: 22, color: p.fg),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    spacing: 12,
+                    children: [
+                      Text(label, style: AppText.ui(16, color: p.fg)),
+                      if (value != null)
+                        Text(value!, style: AppText.ui(14, color: p.muted)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The queue beside the player on a tablet.
+class _UpNextCard extends StatelessWidget {
+  const _UpNextCard();
+
+  @override
+  Widget build(BuildContext context) => const Padding(
+    padding: EdgeInsets.fromLTRB(0, 8, 16, 16),
+    child: GlassCard(
+      radius: 24,
+      child: Material(
+        type: MaterialType.transparency,
+        child: Column(
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(16, 8, 8, 0),
+              child: Row(
+                children: [
+                  Expanded(child: DisplayTitle('Up next', size: 18)),
+                  ClearQueueButton(),
+                ],
+              ),
+            ),
+            Expanded(child: QueuePanel()),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 /// The cover in 3D: floats gently while playing, shrinks back when paused,
@@ -629,7 +740,7 @@ class _ArtworkStageState extends State<_ArtworkStage>
                     child: _Cover(
                       track: widget.track,
                       side: side,
-                      glow: p.accent,
+                      glow: p.glow,
                       playing: playing,
                     ),
                   ),
@@ -669,7 +780,7 @@ class _ArtworkStageState extends State<_ArtworkStage>
             Positioned.fill(
               child: IgnorePointer(
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(24),
                   child: DecoratedBox(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
@@ -715,7 +826,7 @@ class _Cover extends StatelessWidget {
       width: side,
       height: side,
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(24),
         boxShadow: [
           BoxShadow(
             color: glow.withValues(alpha: playing ? 0.45 : 0.2),
@@ -724,7 +835,7 @@ class _Cover extends StatelessWidget {
             offset: const Offset(0, 24),
           ),
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.5),
+            color: Colors.black.withValues(alpha: 0.3),
             blurRadius: 24,
             offset: const Offset(0, 12),
           ),
@@ -732,13 +843,60 @@ class _Cover extends StatelessWidget {
       ),
       child: Hero(
         tag: 'artwork',
-        child: Artwork(url: track.imageUrl, radius: 14),
+        child: Artwork(url: track.imageUrl, radius: 24),
       ),
     );
   }
 }
 
-/// Shuffle / repeat: lights up in the accent with a dot when active.
+/// Shuffle, previous, play, next, repeat. Also used on the queue screen.
+class PlayerTransport extends StatelessWidget {
+  const PlayerTransport({super.key, this.playSize = 76});
+
+  final double playSize;
+
+  @override
+  Widget build(BuildContext context) {
+    final player = context.watch<PlayerController>();
+    final repeat = player.loopMode;
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        _ToggleIcon(
+          icon: Icons.shuffle_rounded,
+          tooltip: player.shuffleEnabled ? 'Shuffle on' : 'Shuffle off',
+          active: player.shuffleEnabled,
+          onTap: player.toggleShuffle,
+        ),
+        GlassIconButton(
+          Icons.skip_previous_rounded,
+          tooltip: 'Previous',
+          onTap: player.previous,
+        ),
+        _BigPlayButton(player: player, size: playSize),
+        GlassIconButton(
+          Icons.skip_next_rounded,
+          tooltip: 'Next',
+          onTap: player.next,
+        ),
+        _ToggleIcon(
+          icon: repeat == LoopMode.one
+              ? Icons.repeat_one_rounded
+              : Icons.repeat_rounded,
+          tooltip: switch (repeat) {
+            LoopMode.off => 'Repeat off',
+            LoopMode.all => 'Repeat all songs',
+            LoopMode.one => 'Repeat this song',
+          },
+          active: repeat != LoopMode.off,
+          onTap: player.cycleRepeat,
+        ),
+      ],
+    );
+  }
+}
+
+/// Shuffle / repeat: accent color and a dot when on.
 class _ToggleIcon extends StatelessWidget {
   const _ToggleIcon({
     required this.icon,
@@ -755,168 +913,62 @@ class _ToggleIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
+    return Stack(
+      alignment: Alignment.bottomCenter,
       children: [
-        AnimatedSwitcher(
-          duration: Motion.medium,
-          transitionBuilder: (child, a) =>
-              ScaleTransition(scale: a, child: child),
-          child: IconBtn(
-            icon,
-            key: ValueKey((icon, active)),
-            tooltip: tooltip,
-            color: active ? p.accent : p.fg.withValues(alpha: 0.8),
-            onTap: onTap,
+        IconBtn(
+          icon,
+          tooltip: tooltip,
+          color: active ? p.accentText : p.muted,
+          onTap: onTap,
+        ),
+        if (active)
+          Positioned(
+            bottom: 4,
+            child: IgnorePointer(
+              child: Container(
+                width: 5,
+                height: 5,
+                decoration: BoxDecoration(
+                  color: p.accentText,
+                  shape: BoxShape.circle,
+                ),
+              ),
+            ),
           ),
-        ),
-        AnimatedContainer(
-          duration: Motion.medium,
-          curve: Curves.easeOutCubic,
-          width: active ? 4 : 0,
-          height: active ? 4 : 0,
-          decoration: BoxDecoration(color: p.accent, shape: BoxShape.circle),
-        ),
       ],
     );
   }
 }
 
-/// Previous / next: springy press and a nudge in its direction.
-class _SkipButton extends StatelessWidget {
-  const _SkipButton({
-    required this.icon,
-    required this.tooltip,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String tooltip;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) => Semantics(
-    button: true,
-    label: tooltip,
-    child: Pressable(
-      onTap: onTap,
-      scale: 0.8,
-      child: Padding(
-        padding: const EdgeInsets.all(8),
-        child: Icon(icon, size: 38, color: context.palette.fg),
-      ),
-    ),
-  );
-}
-
 class _BigPlayButton extends StatelessWidget {
-  const _BigPlayButton({required this.player});
+  const _BigPlayButton({required this.player, required this.size});
 
   final PlayerController player;
+  final double size;
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return Pressable(
-      onTap: player.togglePlay,
-      scale: 0.88,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 900),
-        curve: Curves.easeInOutCubic,
-        width: 76,
-        height: 76,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [p.accent, Color.lerp(p.accent, p.glow, 0.7)!],
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: p.accent.withValues(alpha: player.isPlaying ? 0.55 : 0.3),
-              blurRadius: player.isPlaying ? 34 : 20,
-              spreadRadius: -4,
-              offset: const Offset(0, 10),
-            ),
-          ],
-        ),
-        child: player.isBuffering
-            ? const Padding(
-                padding: EdgeInsets.all(24),
-                child: CircularProgressIndicator(
-                  strokeWidth: 2.5,
-                  color: AppColors.ink,
-                ),
-              )
-            : Center(
-                child: PlayPauseIcon(
-                  playing: player.isPlaying,
-                  size: 36,
-                  color: AppColors.ink,
-                ),
-              ),
-      ),
-    );
-  }
-}
-
-class _BottomHandle extends StatelessWidget {
-  const _BottomHandle({required this.onLyrics, required this.onQueue});
-
-  final VoidCallback onLyrics;
-  final VoidCallback onQueue;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-    Widget item(String label, IconData icon, VoidCallback onTap) => Expanded(
+    if (!player.isBuffering) {
+      return RoundPlayButton(
+        size: size,
+        playing: player.isPlaying,
+        onTap: player.togglePlay,
+      );
+    }
+    return Semantics(
+      button: true,
+      label: 'Loading',
       child: Pressable(
-        onTap: onTap,
+        onTap: player.togglePlay,
         tilt: 0,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, size: 18, color: p.accent),
-              const SizedBox(width: 8),
-              Text(
-                label,
-                style: AppText.ui(
-                  11,
-                  weight: FontWeight.w700,
-                  color: p.fg,
-                  letterSpacing: 1.6,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-
-    return GestureDetector(
-      onVerticalDragEnd: (d) {
-        if ((d.primaryVelocity ?? 0) < -200) onLyrics();
-      },
-      child: Container(
-        margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.07),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
-        ),
-        child: Row(
-          children: [
-            item('LYRICS', Icons.lyrics_outlined, onLyrics),
-            Container(
-              width: 1,
-              height: 22,
-              color: Colors.white.withValues(alpha: 0.12),
-            ),
-            item('QUEUE', Icons.queue_music_rounded, onQueue),
-          ],
+        child: Container(
+          width: size,
+          height: size,
+          padding: EdgeInsets.all(size * 0.3),
+          decoration: BoxDecoration(color: p.accent, shape: BoxShape.circle),
+          child: CircularProgressIndicator(strokeWidth: 2.5, color: p.onAccent),
         ),
       ),
     );

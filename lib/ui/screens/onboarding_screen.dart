@@ -1,217 +1,224 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:provider/provider.dart';
 
 import '../../core/theme/app_theme.dart';
-import '../widgets/common.dart';
+import '../../state/library_controller.dart';
 import '../widgets/motion.dart';
+import 'home_shell.dart';
 import 'privacy_policy_screen.dart';
 import 'taste_onboarding_screen.dart';
 
-/// First-launch welcome screen (light).
+/// First-launch welcome screen. Dark in both themes, to sit on the photo.
 class OnboardingScreen extends StatelessWidget {
   const OnboardingScreen({super.key});
 
-  /// Drop your hero photo here (transparent or light background works best).
-  static const heroAsset = 'assets/images/onboarding_hero.png';
+  static const heroAsset = 'assets/images/onboarding_hero.webp';
 
   void _start(BuildContext context) {
     // Welcome → taste quiz → home. The quiz marks onboarding as done, so
     // closing the app half way brings it back next time.
     Navigator.of(context).pushReplacement(
       PageRouteBuilder<void>(
-        transitionDuration: const Duration(milliseconds: 700),
+        transitionDuration: const Duration(milliseconds: 420),
         pageBuilder: (_, _, _) => const TasteOnboardingScreen(),
-        transitionsBuilder: (_, a, _, child) {
-          final t = Motion.decelerate.transform(a.value);
-          return FadeTransition(
-            opacity: a,
-            child: Transform.scale(scale: 0.9 + 0.1 * t, child: child),
-          );
-        },
+        transitionsBuilder: (_, a, _, child) =>
+            FadeTransition(opacity: a, child: child),
       ),
+    );
+  }
+
+  Future<void> _skip(BuildContext context) async {
+    final navigator = Navigator.of(context);
+    await context.read<LibraryController>().completeOnboarding();
+    if (!navigator.mounted) return;
+    navigator.pushReplacement(
+      MaterialPageRoute<void>(builder: (_) => const HomeShell()),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    return ThemedScreen(
-      dark: false,
-      child: Builder(
-        builder: (context) {
-          final p = context.palette;
-          final size = MediaQuery.sizeOf(context);
-          return Scaffold(
-            body: Stack(
-              children: [
-                // Hero image, anchored bottom-right like the design.
-                Positioned(
-                  right: 0,
-                  bottom: 0,
-                  width: size.width * 0.78,
-                  height: size.height * 0.62,
-                  child: Entrance(
-                    index: 6,
-                    offset: 60,
-                    duration: const Duration(milliseconds: 1100),
-                    child: Image.asset(
-                      heroAsset,
-                      fit: BoxFit.cover,
-                      alignment: Alignment.topCenter,
-                      errorBuilder: (_, _, _) =>
-                          _HeroPlaceholder(color: p.border),
-                    ),
-                  ),
-                ),
-                SafeArea(
-                  // Fills the screen, but scrolls on very short ones.
-                  child: LayoutBuilder(
-                    builder: (context, constraints) => SingleChildScrollView(
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(
-                          minHeight: constraints.maxHeight,
+    return Theme(
+      data: AppTheme.dark,
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.light.copyWith(
+          systemNavigationBarColor: AppPalette.dark.bg,
+        ),
+        child: Builder(
+          builder: (context) {
+            final size = MediaQuery.sizeOf(context);
+            // Wide screens put the photo beside the text, not above it.
+            final wide = size.width > size.height;
+            return Scaffold(
+              body: wide
+                  ? Row(
+                      children: [
+                        const Expanded(child: _Hero(sideways: true)),
+                        Expanded(
+                          child: SafeArea(
+                            left: false,
+                            child: Center(
+                              child: SingleChildScrollView(
+                                child: _content(context),
+                              ),
+                            ),
+                          ),
                         ),
-                        child: IntrinsicHeight(
-                          child: Padding(
-                            padding: const EdgeInsets.fromLTRB(24, 16, 24, 16),
+                      ],
+                    )
+                  // Fills the screen, and scrolls when the text is large.
+                  : LayoutBuilder(
+                      builder: (context, constraints) => SingleChildScrollView(
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            minHeight: constraints.maxHeight,
+                          ),
+                          child: IntrinsicHeight(
                             child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                Row(
-                                  children: [
-                                    const Expanded(child: ScreenLabel('01')),
-                                    EqualizerBars(
-                                      playing: true,
-                                      color: p.fg,
-                                      size: 22,
+                                Expanded(
+                                  child: ConstrainedBox(
+                                    constraints: BoxConstraints(
+                                      minHeight: size.height * 0.3,
                                     ),
-                                  ],
-                                ),
-                                const SizedBox(height: 12),
-                                // Each line flips up into place, one after another.
-                                // Sized to fit both width and height (landscape).
-                                for (final (i, line) in const [
-                                  'Music',
-                                  'for a',
-                                  'brighter',
-                                  'you.',
-                                ].indexed)
-                                  Entrance(
-                                    index: i + 1,
-                                    offset: 40,
-                                    duration: const Duration(milliseconds: 800),
-                                    child: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      alignment: Alignment.centerLeft,
-                                      child: DisplayTitle(
-                                        line,
-                                        size: math.min(
-                                          size.width * 0.19,
-                                          size.height * 0.1,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                const SizedBox(height: 16),
-                                Entrance(
-                                  index: 5,
-                                  child: Text(
-                                    'Discover. Listen. Feel.\nAnywhere.',
-                                    style: AppText.ui(
-                                      12.5,
-                                      color: p.muted,
-                                      height: 1.4,
-                                    ),
+                                    child: const _Hero(),
                                   ),
                                 ),
-                                const Spacer(),
-                                Entrance(
-                                  index: 7,
-                                  child: SizedBox(
-                                    width: double.infinity,
-                                    height: 52,
-                                    child: FilledButton(
-                                      onPressed: () => _start(context),
-                                      style: FilledButton.styleFrom(
-                                        backgroundColor: AppColors.ink,
-                                        foregroundColor: AppColors.paper,
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius: BorderRadius.circular(
-                                            6,
-                                          ),
-                                        ),
-                                      ),
-                                      child: Row(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.center,
-                                        children: [
-                                          Text(
-                                            'Get Started',
-                                            style: AppText.ui(
-                                              14,
-                                              weight: FontWeight.w500,
-                                              color: AppColors.paper,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 8),
-                                          const Icon(
-                                            Icons.arrow_forward_rounded,
-                                            size: 18,
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(height: 12),
-                                Entrance(
-                                  index: 8,
-                                  child: Center(
-                                    child: GestureDetector(
-                                      onTap: () => Navigator.of(context).push(
-                                        MaterialPageRoute<void>(
-                                          builder: (_) =>
-                                              const PrivacyPolicyScreen(),
-                                        ),
-                                      ),
-                                      child: Text(
-                                        'Privacy Policy & Legal',
-                                        style: AppText.ui(
-                                          12,
-                                          color: p.muted,
-                                        ).copyWith(
-                                          decoration: TextDecoration.underline,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
+                                SafeArea(top: false, child: _content(context)),
                               ],
                             ),
                           ),
                         ),
                       ),
                     ),
-                  ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _content(BuildContext context) {
+    final p = context.palette;
+    final width = MediaQuery.sizeOf(context).width;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Entrance(
+            child: Semantics(
+              header: true,
+              child: Text(
+                'Songs that know your languages',
+                // Already large: growing it further would break words.
+                textScaler: MediaQuery.textScalerOf(
+                  context,
+                ).clamp(maxScaleFactor: 1.3),
+                style: AppText.display(
+                  math.min(44, width * 0.115),
+                  color: p.fg,
                 ),
-              ],
+              ),
             ),
-          );
-        },
+          ),
+          const SizedBox(height: 12),
+          Entrance(
+            index: 1,
+            child: Text(
+              'Pick what you listen to. Melofy builds your first mix from it, '
+              'no account needed.',
+              style: AppText.ui(16, color: p.fg, height: 1.45),
+            ),
+          ),
+          const SizedBox(height: 20),
+          Entrance(
+            index: 2,
+            child: FilledButton(
+              onPressed: () => _start(context),
+              child: const Text('Choose my music'),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Entrance(
+            index: 3,
+            child: TextButton(
+              onPressed: () => _skip(context),
+              style: TextButton.styleFrom(foregroundColor: p.fg),
+              child: const Text('Skip for now'),
+            ),
+          ),
+          Entrance(
+            index: 4,
+            child: TextButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const PrivacyPolicyScreen(),
+                ),
+              ),
+              style: TextButton.styleFrom(
+                foregroundColor: p.muted,
+                textStyle: AppText.ui(
+                  13,
+                ).copyWith(decoration: TextDecoration.underline),
+              ),
+              child: const Text('Privacy policy'),
+            ),
+          ),
+        ],
       ),
     );
   }
 }
 
-/// Shown until `assets/images/onboarding_hero.png` is added.
-class _HeroPlaceholder extends StatelessWidget {
-  const _HeroPlaceholder({required this.color});
+/// The photo, faded into the solid background where the text starts.
+class _Hero extends StatelessWidget {
+  const _Hero({this.sideways = false});
 
-  final Color color;
+  /// Fades to the right instead of downwards.
+  final bool sideways;
 
   @override
-  Widget build(BuildContext context) => Align(
-    alignment: const Alignment(0.3, 0.1),
-    child: Icon(Icons.headphones_rounded, size: 220, color: color),
-  );
+  Widget build(BuildContext context) {
+    final bg = context.palette.bg;
+    return ExcludeSemantics(
+      child: Stack(
+        children: [
+          // One pixel short, so the photo's soft edge stays under the fade.
+          Positioned.fill(
+            right: sideways ? 1 : 0,
+            bottom: sideways ? 0 : 1,
+            child: Image.asset(
+              OnboardingScreen.heroAsset,
+              fit: BoxFit.cover,
+              // Keeps the face in view when the box is short.
+              alignment: const Alignment(0, -0.35),
+              gaplessPlayback: true,
+              errorBuilder: (_, _, _) => const SizedBox(),
+            ),
+          ),
+          Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: sideways ? Alignment.centerLeft : Alignment.topCenter,
+                  end: sideways
+                      ? Alignment.centerRight
+                      : Alignment.bottomCenter,
+                  colors: [bg.withValues(alpha: 0), bg],
+                  // Solid before the edge, so no line shows where the text begins.
+                  stops: const [0.6, 0.98],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

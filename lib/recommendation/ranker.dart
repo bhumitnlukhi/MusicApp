@@ -13,6 +13,9 @@ class Ranker {
 
   final RankWeights weights;
 
+  /// Under this many plays a song is close to unheard.
+  static const fewPlays = 50000;
+
   List<RankedTrack> rank({
     required List<Candidate> candidates,
     required TasteSnapshot taste,
@@ -31,6 +34,7 @@ class Ranker {
     bool isNewReleases = false,
     bool isMood = false,
     Map<String, int> unplayedShows = const {},
+    List<String> shareLanguages = const [],
   }) {
     final active =
         dynamicWeights ??
@@ -46,6 +50,11 @@ class Ranker {
     final recent = radio
         ? taste.recentIds.toSet()
         : taste.recentIds.take(8).toSet();
+    // The catalog builds a station from what people play together, so it keeps
+    // the mood. "Similar" follows the composer and an artist station the whole
+    // of a singer's work, and both wander.
+    final hasStation =
+        radio && candidates.any((c) => c.sources.contains('station'));
     final scored = <RankedTrack>[];
     for (final candidate in candidates) {
       final track = candidate.track;
@@ -121,6 +130,13 @@ class Ranker {
         if (lang.isNotEmpty && !languagePrefs.containsKey(lang)) score *= 0.3;
       }
 
+      // Barely played songs step back. New releases have not had the time.
+      if (!isNewReleases && (track.playCount ?? fewPlays) < fewPlays) {
+        score *= 0.5;
+      }
+
+      if (hasStation && !candidate.sources.contains('station')) score *= 0.5;
+
       // "Less like this" soft-penalizes the same neighborhood of artists.
       if (lessLikeArtists.contains(artist)) score *= 0.35;
 
@@ -154,52 +170,115 @@ class Ranker {
       );
     }
     scored.sort((a, b) => b.score.compareTo(a.score));
-    return diversify(scored, limit: limit);
+    return diversify(
+      scored,
+      limit: limit,
+      shareLanguages: shareLanguages,
+      // Radio follows one singer by design, and [UpNext] limits them there.
+      countEveryCredit: !radio,
+      knownLanguages: languagePrefs.keys.toSet(),
+    );
   }
 
   /// Caps one artist, drops duplicate recordings, and keeps one artist's songs
-  /// apart while there is anything else to put between them.
-  List<RankedTrack> diversify(List<RankedTrack> ranked, {int limit = 24}) {
+  /// apart while there is anything else to put between them. With
+  /// [countEveryCredit] a singer counts wherever they are credited. Each of
+  /// [shareLanguages] gets its turn.
+  List<RankedTrack> diversify(
+    List<RankedTrack> ranked, {
+    int limit = 24,
+    List<String> shareLanguages = const [],
+    bool countEveryCredit = true,
+    Set<String> knownLanguages = const {},
+  }) {
     final picked = <RankedTrack>[];
     final artistCount = <String, int>{};
+    final creditCount = <String, int>{};
+    final languageCount = <String, int>{};
+    final remaining = [...ranked];
     String? lastArtist;
-    RankedTrack? held;
 
-    void take(RankedTrack item, String artist) {
-      picked.add(item);
-      artistCount[artist] = (artistCount[artist] ?? 0) + 1;
-      lastArtist = artist;
+    // Favourite artists may appear twice, not dominate the list.
+    bool fits(RankedTrack item) =>
+        (artistCount[ContentSimilarity.primaryArtist(item.track)] ?? 0) < 2;
+
+    bool foreign(RankedTrack item) {
+      final language = item.track.language?.toLowerCase() ?? '';
+      return knownLanguages.isNotEmpty &&
+          language.isNotEmpty &&
+          !knownLanguages.contains(language);
     }
 
-    bool isDuplicate(RankedTrack item) => picked.any(
-      (p) =>
-          sameWork(p.track, item.track) ||
-          nearDuplicateTitle(p.track, item.track),
-    );
+    // Credited anywhere: at most four in every twenty.
+    bool overCredited(RankedTrack item) {
+      if (!countEveryCredit) return false;
+      final cap = 4 * (1 + picked.length ~/ 20);
+      return ContentSimilarity.creditedArtists(
+        item.track,
+      ).any((name) => (creditCount[name] ?? 0) >= cap);
+    }
 
-    for (final item in ranked) {
-      if (picked.length >= limit) break;
-      final artist = ContentSimilarity.primaryArtist(item.track);
-      // Favourite artists may appear twice, not dominate the list.
-      if ((artistCount[artist] ?? 0) >= 2) continue;
-      if (isDuplicate(item)) continue;
-      if (artist.isNotEmpty && artist == lastArtist) {
-        // The cap is two, so at most one song is ever waiting here.
-        held ??= item;
-        continue;
-      }
-      take(item, artist);
-      final waiting = held;
-      if (waiting != null && picked.length < limit) {
-        held = null;
-        if (!isDuplicate(waiting)) {
-          take(waiting, ContentSimilarity.primaryArtist(waiting.track));
+    /// The chosen language furthest below its share of the next place. Each is
+    /// owed an equal part of what is left after one more part for the best.
+    String? owed() {
+      if (shareLanguages.length < 2) return null;
+      String? due;
+      var short = 0.0;
+      for (final language in shareLanguages) {
+        final gap =
+            (picked.length + 1) / (shareLanguages.length + 1) -
+            (languageCount[language] ?? 0);
+        if (gap >= 1 && gap > short) {
+          due = language;
+          short = gap;
         }
       }
+      return due;
     }
-    final waiting = held;
-    if (waiting != null && picked.length < limit && !isDuplicate(waiting)) {
-      picked.add(waiting);
+
+    while (picked.length < limit && remaining.isNotEmpty) {
+      final due = owed();
+      RankedTrack? best;
+      RankedTrack? capped;
+      var bestRank = -1;
+      for (final item in remaining) {
+        if (!fits(item)) continue;
+        if (overCredited(item)) {
+          capped ??= item;
+          continue;
+        }
+        final artist = ContentSimilarity.primaryArtist(item.track);
+        final rank =
+            (due != null && item.track.language?.toLowerCase() == due ? 2 : 0) +
+            (artist.isEmpty || artist != lastArtist ? 1 : 0);
+        if (rank > bestRank) {
+          best = item;
+          bestRank = rank;
+          if (rank >= (due == null ? 1 : 3)) break;
+        }
+      }
+      // Variety is not worth a shorter list, or a song in a language the
+      // listener does not use.
+      if (capped != null &&
+          (best == null || (foreign(best) && !foreign(capped)))) {
+        best = capped;
+      }
+      if (best == null) break;
+      final taken = best;
+      picked.add(taken);
+      lastArtist = ContentSimilarity.primaryArtist(taken.track);
+      artistCount[lastArtist] = (artistCount[lastArtist] ?? 0) + 1;
+      for (final name in ContentSimilarity.creditedArtists(taken.track)) {
+        creditCount[name] = (creditCount[name] ?? 0) + 1;
+      }
+      final language = taken.track.language?.toLowerCase() ?? '';
+      languageCount[language] = (languageCount[language] ?? 0) + 1;
+      remaining.removeWhere(
+        (r) =>
+            identical(r, taken) ||
+            sameWork(taken.track, r.track) ||
+            nearDuplicateTitle(taken.track, r.track),
+      );
     }
     return picked;
   }

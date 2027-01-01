@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -8,355 +9,441 @@ import '../../state/local_audio_controller.dart';
 import '../../state/player_controller.dart';
 import '../navigation.dart';
 import '../widgets/common.dart';
+import '../widgets/glass.dart';
 import '../widgets/motion.dart';
 import '../widgets/track_tile.dart';
+import 'collection_screen.dart';
 
-/// Library tab (dark): playlists, followed artists, saved albums, liked songs.
+/// Library tab: playlists, liked songs, followed artists, saved albums and the
+/// audio files on this phone.
 class LibraryScreen extends StatefulWidget {
   const LibraryScreen({super.key});
+
+  /// Bump the value to open the "On this phone" tab from elsewhere.
+  static final ValueNotifier<int> deviceTabRequest = ValueNotifier(0);
 
   @override
   State<LibraryScreen> createState() => _LibraryScreenState();
 }
 
 class _LibraryScreenState extends State<LibraryScreen> {
-  static const _tabs = ['Playlists', 'Device Audio', 'Artists', 'Albums', 'Liked'];
+  static const _tabs = [
+    'Playlists',
+    'Liked',
+    'Artists',
+    'Albums',
+    'On this phone',
+  ];
+  static const _onThisPhone = 4;
+
   int _tab = 0;
 
+  /// False = recently added first, which is the stored order.
+  bool _byName = false;
+
   @override
-  Widget build(BuildContext context) {
-    return ThemedScreen(
-      dark: true,
-      child: Scaffold(
-        body: SafeArea(
-          bottom: false,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              ScreenHeader(
-                label: '03',
-                title: 'Your Library',
-                actions: [
-                  IconBtn(
-                    Icons.shield_outlined,
-                    tooltip: 'Privacy Policy',
-                    onTap: context.openPrivacyPolicy,
-                  ),
-                  IconBtn(
-                    Icons.add_rounded,
-                    tooltip: 'New playlist',
-                    onTap: () => showCreatePlaylistDialog(context),
-                  ),
-                ],
-              ),
-              PillTabs(
-                tabs: _tabs,
-                selected: _tab,
-                onChanged: (i) => setState(() => _tab = i),
-              ),
-              const SizedBox(height: 12),
-              Expanded(
-                child: AnimatedSwitcher(
-                  duration: Motion.medium,
-                  switchInCurve: Motion.decelerate,
-                  switchOutCurve: Curves.easeIn,
-                  transitionBuilder: (child, a) => FadeTransition(
-                    opacity: a,
-                    child: SlideTransition(
-                      position: Tween(
-                        begin: const Offset(0.06, 0),
-                        end: Offset.zero,
-                      ).animate(a),
-                      child: child,
+  void initState() {
+    super.initState();
+    LibraryScreen.deviceTabRequest.addListener(_showOnThisPhone);
+  }
+
+  @override
+  void dispose() {
+    LibraryScreen.deviceTabRequest.removeListener(_showOnThisPhone);
+    super.dispose();
+  }
+
+  void _showOnThisPhone() => setState(() => _tab = _onThisPhone);
+
+  List<T> _sorted<T>(List<T> items, String Function(T) name) => _byName
+      ? ([...items]..sort(
+          (a, b) => name(a).toLowerCase().compareTo(name(b).toLowerCase()),
+        ))
+      : items;
+
+  Future<void> _chooseSort(BuildContext context) async {
+    final byName = await showGlassSheet<bool>(
+      context,
+      title: 'Sort by',
+      builder: (sheet) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 8,
+        children: [
+          for (final (value, label) in const [
+            (false, 'Recently added'),
+            (true, 'Name'),
+          ])
+            Semantics(
+              button: true,
+              selected: value == _byName,
+              child: GlassCard(
+                selected: value == _byName,
+                onTap: () => Navigator.pop(sheet, value),
+                padding: const EdgeInsets.all(16),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        label,
+                        style: AppText.ui(
+                          16,
+                          weight: FontWeight.w600,
+                          color: sheet.palette.fg,
+                        ),
+                      ),
                     ),
-                  ),
-                  child: KeyedSubtree(
-                    key: ValueKey(_tab),
-                    child: switch (_tab) {
-                      0 => const _PlaylistsTab(),
-                      1 => const _DeviceAudioTab(),
-                      2 => const _ArtistsTab(),
-                      3 => const _AlbumsTab(),
-                      _ => const _LikedTab(),
-                    },
-                  ),
+                    if (value == _byName)
+                      Icon(
+                        Icons.check_rounded,
+                        color: sheet.palette.accentText,
+                      ),
+                  ],
                 ),
               ),
-            ],
-          ),
-        ),
+            ),
+        ],
       ),
     );
+    if (byName != null && mounted) setState(() => _byName = byName);
   }
-}
-
-class _PlaylistsTab extends StatelessWidget {
-  const _PlaylistsTab();
 
   @override
   Widget build(BuildContext context) {
     final library = context.watch<LibraryController>();
-    final p = context.palette;
-    return ListView(
-      padding: const EdgeInsets.only(bottom: 24),
-      children: [
-        _LibraryRow(
-          leading: Container(
-            width: 52,
-            height: 52,
-            decoration: BoxDecoration(
-              border: Border.all(color: p.border),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Icon(Icons.add_rounded, color: p.fg),
-          ),
-          title: 'Create Playlist',
-          onTap: () => showCreatePlaylistDialog(context),
-        ),
-        _LibraryRow(
-          leading: Container(
-            width: 52,
-            height: 52,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(10),
-              // The song's colors, so Liked Songs glows with the music.
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  p.accentDeep,
-                  Color.lerp(p.accent, p.glow, 0.5)!,
-                  p.glow,
+    final local = context.watch<LocalAudioController>();
+
+    // One orange button per screen: the plus button steps back when the tab
+    // below already has one.
+    final tabHasMainAction = switch (_tab) {
+      0 => library.playlists.isEmpty,
+      1 => library.liked.isEmpty,
+      2 => library.followedArtists.isEmpty,
+      3 => library.savedAlbums.isEmpty,
+      _ =>
+        defaultTargetPlatform != TargetPlatform.iOS &&
+            !local.hasPermission &&
+            !local.isLoading,
+    };
+
+    return ThemedScreen(
+      // The builder gives sheets and snackbars a context under the theme.
+      child: Builder(
+        builder: (context) => Scaffold(
+          body: AppBackdrop(
+            child: SafeArea(
+              bottom: false,
+              child: CustomScrollView(
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: ScreenHeader(
+                      title: 'Your library',
+                      actions: [
+                        if (_tab != _onThisPhone)
+                          GlassIconButton(
+                            Icons.swap_vert_rounded,
+                            tooltip: 'Sort',
+                            onTap: () => _chooseSort(context),
+                          ),
+                        GlassIconButton(
+                          Icons.add_rounded,
+                          tooltip: 'New playlist',
+                          filled: !tabHasMainAction,
+                          onTap: () => showCreatePlaylistDialog(context),
+                        ),
+                      ],
+                    ),
+                  ),
+                  SliverToBoxAdapter(
+                    child: PillTabs(
+                      tabs: _tabs,
+                      selected: _tab,
+                      onChanged: (i) => setState(() => _tab = i),
+                    ),
+                  ),
+                  SliverPadding(
+                    padding: EdgeInsets.only(
+                      top: 12,
+                      bottom: 16 + MediaQuery.paddingOf(context).bottom,
+                    ),
+                    sliver: switch (_tab) {
+                      0 => _playlists(context, library),
+                      1 => _liked(context, library),
+                      2 => _artists(context, library),
+                      3 => _albums(context, library),
+                      _ => const _OnThisPhone(),
+                    },
+                  ),
                 ],
               ),
             ),
-            child: const Icon(
-              Icons.favorite_rounded,
-              color: Colors.white,
-              size: 22,
-            ),
           ),
-          index: 1,
-          title: 'Liked Songs',
-          subtitle: '${library.liked.length} songs',
-          onTap: context.openLiked,
-        ),
-        for (final (i, playlist) in library.playlists.indexed)
-          _LibraryRow(
-            index: i + 2,
-            leading: Artwork(
-              url: playlist.tracks.firstOrNull?.imageUrl ?? '',
-              size: 52,
-              icon: Icons.queue_music_rounded,
-            ),
-            title: playlist.name,
-            subtitle: '${playlist.tracks.length} songs',
-            onTap: () => context.openPlaylist(playlist.id),
-            onMore: () => _showPlaylistMenu(context, playlist),
-          ),
-        const SizedBox(height: 16),
-        _LibraryRow(
-          leading: Container(
-            width: 52,
-            height: 52,
-            decoration: BoxDecoration(
-              color: p.surface,
-              border: Border.all(color: p.border),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Icon(Icons.shield_outlined, color: p.accentText, size: 22),
-          ),
-          title: 'Privacy Policy',
-          subtitle: 'Zero data collection • 100% on-device',
-          onTap: context.openPrivacyPolicy,
-        ),
-      ],
-    );
-  }
-}
-
-Future<void> showPlaylistMenu(BuildContext context, UserPlaylist playlist) =>
-    _showPlaylistMenu(context, playlist);
-
-Future<void> _showPlaylistMenu(BuildContext context, UserPlaylist playlist) {
-  final library = context.read<LibraryController>();
-  final player = context.read<PlayerController>();
-  final screen = context;
-  return showModalBottomSheet<void>(
-    context: context,
-    builder: (sheet) {
-      final p = sheet.palette;
-      Widget action(IconData icon, String label, VoidCallback onTap) =>
-          ListTile(
-            leading: Icon(icon, color: p.fg),
-            title: Text(label, style: AppText.ui(14, color: p.fg)),
-            dense: true,
-            onTap: () {
-              Navigator.pop(sheet);
-              onTap();
-            },
-          );
-      return SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (playlist.tracks.isNotEmpty)
-              action(
-                Icons.play_arrow_rounded,
-                'Play',
-                () => player.playTracks(playlist.tracks),
-              ),
-            action(
-              Icons.edit_outlined,
-              'Rename',
-              () => showCreatePlaylistDialog(screen, renaming: playlist),
-            ),
-            action(Icons.delete_outline_rounded, 'Delete playlist', () async {
-              final confirmed = await showDialog<bool>(
-                context: screen,
-                builder: (dialog) => AlertDialog(
-                  title: Text(
-                    'Delete "${playlist.name}"?',
-                    style: AppText.ui(
-                      16,
-                      weight: FontWeight.w600,
-                      color: dialog.palette.fg,
-                    ),
-                  ),
-                  content: Text(
-                    'This can\'t be undone.',
-                    style: AppText.ui(14, color: dialog.palette.muted),
-                  ),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(dialog, false),
-                      child: Text(
-                        'Cancel',
-                        style: AppText.ui(14, color: dialog.palette.muted),
-                      ),
-                    ),
-                    TextButton(
-                      onPressed: () => Navigator.pop(dialog, true),
-                      child: Text(
-                        'Delete',
-                        style: AppText.ui(
-                          14,
-                          weight: FontWeight.w600,
-                          color: const Color(0xFFE5484D),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              );
-              if (confirmed == true) library.deletePlaylist(playlist.id);
-            }),
-            const SizedBox(height: 8),
-          ],
-        ),
-      );
-    },
-  );
-}
-
-class _ArtistsTab extends StatelessWidget {
-  const _ArtistsTab();
-
-  @override
-  Widget build(BuildContext context) {
-    final artists = context.watch<LibraryController>().followedArtists;
-    if (artists.isEmpty) {
-      return const MessageView(
-        icon: Icons.person_outline_rounded,
-        title: 'No artists yet',
-        subtitle: 'Tap Follow on an artist to see them here.',
-      );
-    }
-    return ListView(
-      padding: const EdgeInsets.only(bottom: 24),
-      children: [
-        for (final (i, artist) in artists.indexed)
-          _LibraryRow(
-            index: i,
-            leading: Artwork(
-              url: artist.imageUrl,
-              size: 52,
-              circle: true,
-              icon: Icons.person_rounded,
-            ),
-            title: artist.name,
-            subtitle: 'Artist',
-            onTap: () => context.openArtist(artist.id),
-          ),
-      ],
-    );
-  }
-}
-
-class _AlbumsTab extends StatelessWidget {
-  const _AlbumsTab();
-
-  @override
-  Widget build(BuildContext context) {
-    final albums = context.watch<LibraryController>().savedAlbums;
-    if (albums.isEmpty) {
-      return const MessageView(
-        icon: Icons.album_outlined,
-        title: 'No saved albums',
-        subtitle: 'Tap the heart on an album to save it.',
-      );
-    }
-    return ListView(
-      padding: const EdgeInsets.only(bottom: 24),
-      children: [
-        for (final (i, album) in albums.indexed)
-          _LibraryRow(
-            index: i,
-            leading: Artwork(url: album.imageUrl, size: 52),
-            title: album.title,
-            subtitle: '${album.artist} · ${album.year}',
-            onTap: () => context.openAlbum(album.id),
-          ),
-      ],
-    );
-  }
-}
-
-class _LikedTab extends StatelessWidget {
-  const _LikedTab();
-
-  @override
-  Widget build(BuildContext context) {
-    final liked = context.watch<LibraryController>().liked;
-    if (liked.isEmpty) {
-      return const MessageView(
-        icon: Icons.favorite_border_rounded,
-        title: 'Songs you like will appear here',
-        subtitle: 'Tap the heart on any song to save it.',
-      );
-    }
-    return ListView.builder(
-      padding: const EdgeInsets.only(bottom: 24),
-      itemCount: liked.length,
-      itemBuilder: (context, i) => Entrance(
-        index: i,
-        child: TrackTile(
-          track: liked[i],
-          onTap: () =>
-              context.read<PlayerController>().playTracks(liked, index: i),
         ),
       ),
     );
   }
+
+  Widget _playlists(BuildContext context, LibraryController library) {
+    final p = context.palette;
+    final playlists = _sorted(library.playlists, (x) => x.name);
+    return SliverList.list(
+      children: [
+        _LibraryRow(
+          leading: Container(
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(
+              color: p.raised,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Icon(Icons.favorite_rounded, color: p.accentText),
+          ),
+          title: 'Liked songs',
+          subtitle: 'Playlist · ${songCount(library.liked.length)}',
+          trailing: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Icon(Icons.chevron_right_rounded, color: p.muted),
+          ),
+          onTap: context.openLiked,
+        ),
+        for (final (i, playlist) in playlists.indexed)
+          _LibraryRow(
+            index: i + 1,
+            leading: Artwork(
+              url: playlist.tracks.firstOrNull?.imageUrl ?? '',
+              size: 48,
+              icon: Icons.queue_music_rounded,
+            ),
+            title: playlist.name,
+            subtitle: 'Playlist · ${songCount(playlist.tracks.length)}',
+            trailing: IconBtn(
+              Icons.more_vert_rounded,
+              tooltip: 'Playlist options',
+              color: p.muted,
+              onTap: () => showPlaylistMenu(context, playlist),
+            ),
+            onTap: () => context.openPlaylist(playlist.id),
+            onLongPress: () => showPlaylistMenu(context, playlist),
+          ),
+        if (playlists.isEmpty)
+          _EmptyCard(
+            icon: Icons.queue_music_rounded,
+            title: 'No playlists yet',
+            subtitle: 'Save songs you love into your own playlists.',
+            actionLabel: 'Create playlist',
+            onAction: () => showCreatePlaylistDialog(context),
+          ),
+      ],
+    );
+  }
+
+  Widget _liked(BuildContext context, LibraryController library) {
+    final liked = _sorted(library.liked, (t) => t.title);
+    if (liked.isEmpty) {
+      return SliverToBoxAdapter(
+        child: _EmptyCard(
+          icon: Icons.favorite_rounded,
+          title: 'No liked songs yet',
+          subtitle: 'Songs you like appear here. Tap the heart on any song.',
+          actionLabel: 'Find songs',
+          onAction: context.openSearch,
+        ),
+      );
+    }
+    return SliverList.builder(
+      itemCount: liked.length,
+      itemBuilder: (context, i) => Entrance(
+        index: i,
+        child: LikedTrackRow(tracks: liked, index: i),
+      ),
+    );
+  }
+
+  Widget _artists(BuildContext context, LibraryController library) {
+    final artists = _sorted(library.followedArtists, (a) => a.name);
+    if (artists.isEmpty) {
+      return SliverToBoxAdapter(
+        child: _EmptyCard(
+          icon: Icons.person_rounded,
+          title: 'No artists yet',
+          subtitle: 'Tap Follow on an artist to see them here.',
+          actionLabel: 'Find artists',
+          onAction: context.openSearch,
+        ),
+      );
+    }
+    return SliverList.builder(
+      itemCount: artists.length,
+      itemBuilder: (context, i) {
+        final artist = artists[i];
+        return _LibraryRow(
+          index: i,
+          leading: Artwork(
+            url: artist.imageUrl,
+            size: 48,
+            circle: true,
+            icon: Icons.person_rounded,
+          ),
+          title: artist.name,
+          subtitle: 'Artist',
+          onTap: () => context.openArtist(artist.id),
+        );
+      },
+    );
+  }
+
+  Widget _albums(BuildContext context, LibraryController library) {
+    final albums = _sorted(library.savedAlbums, (a) => a.title);
+    if (albums.isEmpty) {
+      return SliverToBoxAdapter(
+        child: _EmptyCard(
+          icon: Icons.album_rounded,
+          title: 'No saved albums',
+          subtitle: 'Tap the heart on an album to save it.',
+          actionLabel: 'Find albums',
+          onAction: context.openSearch,
+        ),
+      );
+    }
+    return SliverList.builder(
+      itemCount: albums.length,
+      itemBuilder: (context, i) {
+        final album = albums[i];
+        return _LibraryRow(
+          index: i,
+          leading: Artwork(
+            url: album.imageUrl,
+            size: 48,
+            icon: Icons.album_rounded,
+          ),
+          title: album.title,
+          subtitle: [
+            album.artist,
+            album.year,
+          ].where((s) => s.isNotEmpty).join(' · '),
+          onTap: () => context.openAlbum(album.id),
+        );
+      },
+    );
+  }
+}
+
+String songCount(int n) => n == 1 ? '1 song' : '$n songs';
+
+enum _PlaylistAction { play, rename, delete }
+
+/// Play, rename or delete one of the user's playlists.
+Future<void> showPlaylistMenu(
+  BuildContext context,
+  UserPlaylist playlist,
+) async {
+  final library = context.read<LibraryController>();
+  final player = context.read<PlayerController>();
+  final action = await showGlassSheet<_PlaylistAction>(
+    context,
+    title: playlist.name,
+    subtitle: songCount(playlist.tracks.length),
+    builder: (sheet) {
+      final p = sheet.palette;
+      Widget row(IconData icon, String label, _PlaylistAction value) =>
+          GlassCard(
+            onTap: () => Navigator.pop(sheet, value),
+            padding: const EdgeInsets.all(16),
+            child: Row(
+              children: [
+                Icon(icon, color: p.fg),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Text(label, style: AppText.ui(16, color: p.fg)),
+                ),
+              ],
+            ),
+          );
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 8,
+        children: [
+          if (playlist.tracks.isNotEmpty)
+            row(Icons.play_arrow_rounded, 'Play', _PlaylistAction.play),
+          row(Icons.edit_outlined, 'Rename', _PlaylistAction.rename),
+          row(
+            Icons.delete_outline_rounded,
+            'Delete playlist',
+            _PlaylistAction.delete,
+          ),
+        ],
+      );
+    },
+  );
+  if (action == null || !context.mounted) return;
+
+  switch (action) {
+    case _PlaylistAction.play:
+      player.playTracks(playlist.tracks);
+    case _PlaylistAction.rename:
+      await showCreatePlaylistDialog(context, renaming: playlist);
+    case _PlaylistAction.delete:
+      final confirmed = await showGlassSheet<bool>(
+        context,
+        title: 'Delete ${playlist.name}?',
+        subtitle: 'The songs stay in the catalog.',
+        builder: (sheet) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 8,
+          children: [
+            FilledButton(
+              onPressed: () => Navigator.pop(sheet, true),
+              child: const Text('Delete playlist'),
+            ),
+            OutlinedButton(
+              onPressed: () => Navigator.pop(sheet, false),
+              child: const Text('Keep it'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed == true) library.deletePlaylist(playlist.id);
+  }
+}
+
+class _EmptyCard extends StatelessWidget {
+  const _EmptyCard({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    this.actionLabel,
+    this.onAction,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+    child: GlassCard(
+      radius: 24,
+      child: MessageView(
+        icon: icon,
+        title: title,
+        subtitle: subtitle,
+        actionLabel: actionLabel,
+        onAction: onAction,
+      ),
+    ),
+  );
 }
 
 class _LibraryRow extends StatelessWidget {
   const _LibraryRow({
     required this.leading,
     required this.title,
+    required this.subtitle,
     required this.onTap,
-    this.subtitle,
-    this.onMore,
+    this.onLongPress,
+    this.trailing,
     this.index = 0,
   });
 
@@ -364,58 +451,51 @@ class _LibraryRow extends StatelessWidget {
   final int index;
   final Widget leading;
   final String title;
-  final String? subtitle;
+  final String subtitle;
   final VoidCallback onTap;
-  final VoidCallback? onMore;
+  final VoidCallback? onLongPress;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
     return Entrance(
       index: index,
-      child: Pressable(
-        onTap: onTap,
-        onLongPress: onMore,
-        scale: 0.97,
-        tilt: 0.05,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        child: GlassCard(
+          onTap: onTap,
+          onLongPress: onLongPress,
+          padding: const EdgeInsets.fromLTRB(12, 12, 4, 12),
           child: Row(
             children: [
-              leading,
-              const SizedBox(width: 14),
+              ExcludeSemantics(child: leading),
+              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       title,
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: AppText.ui(
-                        14,
-                        weight: FontWeight.w500,
+                        16,
+                        weight: FontWeight.w600,
                         color: p.fg,
                       ),
                     ),
-                    if (subtitle != null) ...[
-                      const SizedBox(height: 3),
+                    if (subtitle.isNotEmpty)
                       Text(
-                        subtitle!,
-                        maxLines: 1,
+                        subtitle,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: AppText.ui(11.5, color: p.muted),
+                        style: AppText.ui(14, color: p.muted),
                       ),
-                    ],
                   ],
                 ),
               ),
-              if (onMore != null)
-                IconBtn(
-                  Icons.more_horiz_rounded,
-                  tooltip: 'More',
-                  onTap: onMore,
-                ),
+              trailing ?? const SizedBox(width: 8),
             ],
           ),
         ),
@@ -424,175 +504,125 @@ class _LibraryRow extends StatelessWidget {
   }
 }
 
+/// The phone's own audio files, as a sliver.
+class _OnThisPhone extends StatefulWidget {
+  const _OnThisPhone();
 
-class _DeviceAudioTab extends StatelessWidget {
-  const _DeviceAudioTab();
+  @override
+  State<_OnThisPhone> createState() => _OnThisPhoneState();
+}
+
+class _OnThisPhoneState extends State<_OnThisPhone> {
+  late final AppLifecycleListener _lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    // Picks up access the listener turned on in the phone settings.
+    _lifecycle = AppLifecycleListener(
+      onResume: () {
+        final local = context.read<LocalAudioController>();
+        if (!local.hasPermission) local.checkAndLoad();
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final local = context.watch<LocalAudioController>();
-    final player = context.read<PlayerController>();
     final p = context.palette;
 
-    if (local.isLoading) {
-      return Center(
-        child: CircularProgressIndicator(color: p.accentText),
+    // Only Android has the code that reads audio files.
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      return const SliverToBoxAdapter(
+        child: _EmptyCard(
+          icon: Icons.audio_file_outlined,
+          title: 'Not available on iPhone',
+          subtitle: 'Melofy can play files saved on Android phones.',
+        ),
       );
+    }
+
+    if (local.isLoading) {
+      return const SliverToBoxAdapter(child: LoadingView());
     }
 
     if (!local.hasPermission) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-        child: Center(
-          child: Container(
-            padding: const EdgeInsets.all(24),
-            decoration: BoxDecoration(
-              color: p.surface,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: p.border),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
+      final denied = local.error != null;
+      return SliverToBoxAdapter(
+        child: _EmptyCard(
+          icon: denied ? Icons.info_outline_rounded : Icons.audio_file_outlined,
+          title: denied ? 'Access is turned off' : 'On this phone',
+          subtitle: denied
+              ? 'To see your files, turn on audio access in your phone '
+                    'settings: Apps, Melofy, Permissions.'
+              : 'Play music files saved on this phone. Melofy needs access '
+                    'to your audio files.',
+          actionLabel: 'Allow access',
+          onAction: local.requestAndLoad,
+        ),
+      );
+    }
+
+    final tracks = local.tracks;
+    if (tracks.isEmpty) {
+      final failed = local.error != null;
+      return SliverToBoxAdapter(
+        child: _EmptyCard(
+          icon: failed
+              ? Icons.error_outline_rounded
+              : Icons.audio_file_outlined,
+          title: failed ? "Couldn't read your files" : 'No audio files found',
+          subtitle: failed
+              ? 'Something went wrong while reading this phone.'
+              : 'Add music files to this phone, then scan again.',
+          actionLabel: failed ? 'Try again' : 'Scan again',
+          onAction: local.loadTracks,
+        ),
+      );
+    }
+
+    final player = context.read<PlayerController>();
+    return SliverList.builder(
+      itemCount: tracks.length + 1,
+      itemBuilder: (context, i) {
+        if (i == 0) {
+          return Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 8, 8),
+            child: Row(
               children: [
-                Container(
-                  width: 56,
-                  height: 56,
-                  decoration: BoxDecoration(
-                    color: p.isDark
-                        ? AppColors.inkBorder
-                        : AppColors.paperBorder.withValues(alpha: 0.5),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Icon(
-                    Icons.folder_open_rounded,
-                    color: p.accentText,
-                    size: 28,
+                Expanded(
+                  child: Text(
+                    songCount(tracks.length),
+                    style: AppText.ui(14, color: p.muted),
                   ),
                 ),
-                const SizedBox(height: 16),
-                Text(
-                  'OFFLINE AUDIO FILES',
-                  style: AppText.ui(
-                    15,
-                    weight: FontWeight.w700,
-                    color: p.fg,
-                    letterSpacing: 0.5,
-                  ),
+                IconBtn(
+                  Icons.shuffle_rounded,
+                  tooltip: 'Shuffle all',
+                  onTap: () => player.shufflePlay(tracks),
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  'Melofy can play your local MP3, M4A, WAV, and FLAC audio files directly from device storage without internet.',
-                  textAlign: TextAlign.center,
-                  style: AppText.ui(13, color: p.muted, height: 1.5),
-                ),
-                const SizedBox(height: 20),
-                SizedBox(
-                  width: double.infinity,
-                  height: 46,
-                  child: FilledButton.icon(
-                    onPressed: local.requestAndLoad,
-                    icon: const Icon(Icons.security_rounded, size: 18),
-                    label: Text(
-                      'Scan Device Audio',
-                      style: AppText.ui(14, weight: FontWeight.w600),
-                    ),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: p.isDark ? AppColors.paper : AppColors.ink,
-                      foregroundColor: p.isDark ? AppColors.ink : AppColors.paper,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                    ),
-                  ),
+                IconBtn(
+                  Icons.refresh_rounded,
+                  tooltip: 'Scan again',
+                  onTap: local.loadTracks,
                 ),
               ],
             ),
-          ),
-        ),
-      );
-    }
-
-    if (local.tracks.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.audio_file_outlined, size: 54, color: p.muted),
-              const SizedBox(height: 12),
-              Text(
-                'No Local Audio Files Found',
-                style: AppText.ui(16, weight: FontWeight.w600, color: p.fg),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                'Add MP3 or audio files to your Music or Download folder and tap refresh.',
-                textAlign: TextAlign.center,
-                style: AppText.ui(13, color: p.muted),
-              ),
-              const SizedBox(height: 16),
-              TextButton.icon(
-                onPressed: local.loadTracks,
-                icon: const Icon(Icons.refresh_rounded, size: 18),
-                label: const Text('Refresh'),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    return ListView(
-      padding: const EdgeInsets.only(bottom: 24),
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
-          child: Row(
-            children: [
-              Text(
-                '${local.count} AUDIO FILES',
-                style: AppText.mono(11, color: p.muted, weight: FontWeight.w600),
-              ),
-              const Spacer(),
-              Pressable(
-                onTap: () => player.shufflePlay(local.tracks),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: p.surface,
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: p.border),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.shuffle_rounded, size: 14, color: p.accentText),
-                      const SizedBox(width: 6),
-                      Text(
-                        'Shuffle All',
-                        style: AppText.ui(12, weight: FontWeight.w600, color: p.fg),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              IconBtn(
-                Icons.refresh_rounded,
-                tooltip: 'Re-scan',
-                onTap: local.loadTracks,
-              ),
-            ],
-          ),
-        ),
-        for (final (i, track) in local.tracks.indexed)
-          TrackTile(
-            number: '${i + 1}'.padLeft(2, '0'),
-            track: track,
-            onTap: () => player.playTracks(local.tracks, index: i),
-          ),
-      ],
+          );
+        }
+        final track = tracks[i - 1];
+        return TrackTile(
+          track: track,
+          onTap: () => player.playTracks(tracks, index: i - 1),
+        );
+      },
     );
   }
 }

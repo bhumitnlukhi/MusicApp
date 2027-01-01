@@ -1,6 +1,20 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:music_app/data/lyrics/lrc_parser.dart';
+import 'package:music_app/data/lyrics/lyrics_cache.dart';
+import 'package:music_app/data/lyrics_repository.dart';
 import 'package:music_app/data/models.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _CachedBothForms extends LyricsCache {
+  @override
+  Future<CachedLyrics?> get(String trackId) async => const CachedLyrics(
+        trackId: 't',
+        syncedLrc: '[00:01.00]One\n[00:02.00]Two',
+        plainText: 'One\nTwo',
+        source: LyricsSource.lrclib,
+        offsetMs: 0,
+      );
+}
 
 void main() {
   group('LrcParser', () {
@@ -89,5 +103,25 @@ void main() {
       expect(lines.map((l) => l.text).toList(), ['a', 'b']);
       expect(lines.every((l) => l.time == null), isTrue);
     });
+  });
+
+  test('cached lyrics do not repeat each line as a translation', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    SharedPreferences.setMockInitialValues({});
+    final repo = LyricsRepository(cache: _CachedBothForms());
+    final lyrics = await repo.fetch(
+      const Track(
+        id: 't',
+        title: 'T',
+        artist: 'A',
+        album: '',
+        albumId: '',
+        imageUrl: '',
+        streamUrl: '',
+        duration: Duration(seconds: 10),
+      ),
+    );
+    expect(lyrics!.hasTranslation, isFalse);
+    expect(lyrics.lines.map((l) => l.translation), everyElement(isNull));
   });
 }

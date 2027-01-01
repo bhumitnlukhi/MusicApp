@@ -146,4 +146,16 @@ void main() {
       expect(sess.radioTail.map((t) => t.id), ['r2']);
     });
   });
+
+  test('songs the listener removed are remembered until added again', () {
+    final session = QueueSession(
+      anchor: seedTrack,
+      radioTail: [userTrack],
+      radioMode: true,
+    );
+    session.removeTrack(userTrack);
+    expect(session.dismissed, {userTrack.id});
+    session.addUserTrack(userTrack);
+    expect(session.dismissed, isEmpty);
+  });
 }

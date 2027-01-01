@@ -1,12 +1,15 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/models.dart';
 import '../recommendation/queue_session.dart';
+import 'in_app_review_controller.dart';
 import 'stream_quality_controller.dart';
 
 /// Owns the single [AudioPlayer] and the play queue.
@@ -30,9 +33,20 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
       }),
       _player.loopModeStream.listen((_) => notifyListeners()),
       _player.errorStream.listen(_onPlayerError),
+      _player.positionDiscontinuityStream.listen(_onDiscontinuity),
+      _player.processingStateStream.listen((state) {
+        if (state == ProcessingState.completed) _onTrackFinished();
+      }),
     ]);
     _updateWidgetState();
+    unawaited(_loadVolume());
   }
+
+  static const _kVolume = 'user_volume';
+
+  /// The app has no volume slider, so the in-app volume never goes to silence.
+  static const minUserVolume = 0.1;
+  static const _duckFactor = 0.25;
 
   static const _widgetChannel = MethodChannel(
     'com.bestminders.music_app/widget',
@@ -67,10 +81,15 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
   /// Prevents recursive bitrate retries for the same track/url.
   bool _retryingBitrate = false;
 
-  final _equalizer = AndroidEqualizer();
+  /// Android only. just_audio starts every effect it is given on every
+  /// platform, and on iPhone that call fails and no song can play.
+  final AndroidEqualizer? _equalizer =
+      defaultTargetPlatform == TargetPlatform.android
+      ? AndroidEqualizer()
+      : null;
   late final _player = AudioPlayer(
     audioPipeline: AudioPipeline(
-      androidAudioEffects: [_equalizer],
+      androidAudioEffects: [?_equalizer],
     ),
     audioLoadConfiguration: const AudioLoadConfiguration(
       androidLoadControl: AndroidLoadControl(
@@ -83,6 +102,7 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
   );
   final _subs = <StreamSubscription<Object?>>[];
   final _errors = StreamController<String>.broadcast();
+  final _finished = StreamController<void>.broadcast();
 
   List<Track> _queue = [];
   int? _index;
@@ -91,6 +111,9 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
   String? _lastStartedId;
   double _crossfadeDurationSeconds = 0.0;
   double _volumeFadeFactor = 1.0;
+  double _userVolume = 1.0;
+  bool _userVolumeSet = false;
+  bool _ducked = false;
   QueueSession? _queueSession;
 
   /// Bumped on every [playTracks] so a slow refresh can't start the wrong song.
@@ -100,6 +123,10 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
   /// briefly reports index 0 (or the previous song's index) before the song
   /// the user actually picked, which was writing the wrong track into history.
   int? _acceptedIndex;
+
+  /// Where a removed song was, so [restoreAt] can put it back as it was.
+  final _removed =
+      Expando<({int generation, int userAt, int radioAt, int originalAt})>();
 
   // ---- read state ----------------------------------------------------------
 
@@ -129,6 +156,7 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
   AndroidEqualizer? get androidEqualizer => _equalizer;
   double get speed => _player.speed;
   double get volumeFadeFactor => _volumeFadeFactor;
+  double get userVolume => _userVolume;
   double get crossfadeDurationSeconds => _crossfadeDurationSeconds;
 
   List<Track> get queue => List.unmodifiable(_queue);
@@ -153,6 +181,23 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
 
   /// User-facing playback errors, shown as snackbars by the shell.
   Stream<String> get errors => _errors.stream;
+
+  /// Fires when a song plays to its natural end, not on skips or new queues.
+  Stream<void> get trackFinished => _finished.stream;
+
+  /// Finer position updates than [positionStream], for end of song timing.
+  /// Stops with its listener, which just_audio's own position stream does not.
+  Stream<Duration> finePositionStream() => Stream.periodic(
+    const Duration(milliseconds: 100),
+    (_) => _player.position,
+  );
+
+  /// Length reported by the player for the loaded song, if known.
+  Duration? get loadedDuration => _player.duration;
+
+  /// True while audio is actually advancing, not loading or buffering.
+  bool get isAdvancing =>
+      _player.playing && _player.processingState == ProcessingState.ready;
 
   // ---- playback ------------------------------------------------------------
 
@@ -225,6 +270,10 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  /// Pauses even after the queue has finished, so that songs appended later
+  /// do not start on their own.
+  void pause() => _player.pause();
+
   void next() {
     if (_player.hasNext) _player.seekToNext();
   }
@@ -239,6 +288,16 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
 
   void seek(Duration position) => _player.seek(position);
 
+  /// Moves by [offset], staying inside the song.
+  void seekBy(Duration offset) {
+    if (current == null) return;
+    var target = _player.position + offset;
+    if (target < Duration.zero) target = Duration.zero;
+    final length = duration;
+    if (length > Duration.zero && target > length) target = length;
+    _player.seek(target);
+  }
+
   void jumpTo(int index) {
     _player.seek(Duration.zero, index: index);
     _player.play();
@@ -252,8 +311,41 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
 
   void setVolumeFadeFactor(double factor) {
     _volumeFadeFactor = factor.clamp(0.0, 1.0);
-    _player.setVolume(_volumeFadeFactor);
+    _applyVolume();
     notifyListeners();
+  }
+
+  /// In-app volume, kept for the next start.
+  Future<void> setUserVolume(double volume) async {
+    _userVolume = volume.clamp(minUserVolume, 1.0);
+    _userVolumeSet = true;
+    _applyVolume();
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_kVolume, _userVolume);
+  }
+
+  /// Lowers the music while the microphone is open.
+  void setDucked(bool ducked) {
+    if (ducked == _ducked) return;
+    _ducked = ducked;
+    _applyVolume();
+  }
+
+  void _applyVolume() => _player.setVolume(
+    _userVolume * _volumeFadeFactor * (_ducked ? _duckFactor : 1),
+  );
+
+  Future<void> _loadVolume() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getDouble(_kVolume);
+      if (saved == null || _userVolumeSet) return;
+      _userVolume = saved.clamp(minUserVolume, 1.0);
+      _applyVolume();
+    } catch (e) {
+      debugPrint('Saved volume not read: $e');
+    }
   }
 
   void setCrossfadeDurationSeconds(double seconds) {
@@ -267,8 +359,10 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
       LoopMode.all => LoopMode.one,
       LoopMode.one => LoopMode.off,
     };
-    _player.setLoopMode(next);
+    setRepeat(next);
   }
+
+  Future<void> setRepeat(LoopMode mode) => _player.setLoopMode(mode);
 
   // ---- queue editing -------------------------------------------------------
 
@@ -356,24 +450,79 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> removeAt(int index) async {
     if (index == _index || index < 0 || index >= _queue.length) return;
     final removed = _queue.removeAt(index);
+    final sess = _queueSession;
+    _removed[removed] = (
+      generation: _generation,
+      userAt: sess?.userQueue.indexWhere((t) => t.id == removed.id) ?? -1,
+      radioAt: sess?.radioTail.indexWhere((t) => t.id == removed.id) ?? -1,
+      originalAt: _unshuffledUpcoming?.indexOf(removed) ?? -1,
+    );
     _unshuffledUpcoming?.remove(removed);
-    _queueSession?.removeTrack(removed);
+    // Another copy still coming up keeps its place in the session.
+    if (!_queue.skip((_index ?? -1) + 1).any((t) => t.id == removed.id)) {
+      sess?.removeTrack(removed);
+    }
     notifyListeners();
     await _player.removeAudioSourceAt(index);
+  }
+
+  /// Puts a song taken out with [removeAt] back at [index], in the same lane
+  /// (user queued, radio or list). Does nothing after a new queue was started.
+  Future<void> restoreAt(int index, Track track) async {
+    final idx = _index;
+    final was = _removed[track];
+    if (idx == null || (was != null && was.generation != _generation)) return;
+    _removed[track] = null;
+    _queueSession?.dismissed.remove(track.id);
+    final at = index.clamp(idx + 1, _queue.length).toInt();
+    _queue.insert(at, track);
+
+    void reinsert(List<Track>? lane, int? position) {
+      if (lane == null || position == null || position < 0) return;
+      if (lane.any((t) => t.id == track.id)) return;
+      lane.insert(position.clamp(0, lane.length).toInt(), track);
+    }
+
+    reinsert(_queueSession?.userQueue, was?.userAt);
+    reinsert(_queueSession?.radioTail, was?.radioAt);
+    reinsert(_unshuffledUpcoming, was?.originalAt);
+    notifyListeners();
+    await _player.insertAudioSource(at, _source(track));
   }
 
   /// Moves a track within the queue (indices into [queue]).
   Future<void> move(int from, int to) async {
     if (from == to) return;
-    _queue.insert(to, _queue.removeAt(from));
+    final track = _queue.removeAt(from);
+    _queue.insert(to, track);
+    _keepMoveAfterShuffle(track, from, to);
     notifyListeners();
     await _player.moveAudioSource(from, to);
+  }
+
+  /// Mirrors a move of an upcoming song into the order that is restored when
+  /// shuffle goes off: it goes after the song it now follows.
+  void _keepMoveAfterShuffle(Track track, int from, int to) {
+    final original = _unshuffledUpcoming;
+    final idx = _index;
+    if (original == null || idx == null || from <= idx || to <= idx) return;
+    original.remove(track);
+    var at = 0;
+    for (var i = to - 1; i > idx; i--) {
+      final found = original.indexOf(_queue[i]);
+      if (found != -1) {
+        at = found + 1;
+        break;
+      }
+    }
+    original.insert(at, track);
   }
 
   Future<void> clearUpNext() async {
     if (_index == null || _index! + 1 >= _queue.length) return;
     final start = _index! + 1;
     final end = _queue.length;
+    _queueSession?.dismissed.addAll(_queue.skip(start).map((t) => t.id));
     _queue.removeRange(start, end);
     _unshuffledUpcoming = null;
     _shuffle = false;
@@ -382,11 +531,13 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
     await _player.removeAudioSourceRange(start, end);
   }
 
-  Future<void> toggleShuffle() async {
-    if (_index == null) return;
+  Future<void> toggleShuffle() => setShuffle(!_shuffle);
+
+  Future<void> setShuffle(bool on) async {
+    if (_index == null || on == _shuffle) return;
     final upcoming = upNext;
     final List<Track> target;
-    if (!_shuffle) {
+    if (on) {
       _unshuffledUpcoming = List.of(upcoming);
       target = List.of(upcoming)..shuffle();
     } else {
@@ -398,7 +549,7 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
       ];
       _unshuffledUpcoming = null;
     }
-    _shuffle = !_shuffle;
+    _shuffle = on;
     notifyListeners();
     await _reorderUpcoming(target);
   }
@@ -419,12 +570,11 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
   // ---- internals -----------------------------------------------------------
 
   Future<void> _onPlayerError(PlayerException e) async {
+    // The running retry loop handles its own load failures.
+    if (_retryingBitrate) return;
     final track = current;
     final quality = streamQuality;
-    if (track == null ||
-        quality == null ||
-        _retryingBitrate ||
-        track.id.startsWith('local_')) {
+    if (track == null || quality == null || track.id.startsWith('local_')) {
       _errors.add("Couldn't play this song (${e.code})");
       return;
     }
@@ -436,10 +586,18 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     _retryingBitrate = true;
+    final generation = _generation;
+    final position = _player.position;
     try {
       for (final url in nextUrls) {
         final idx = _index;
-        if (idx == null || idx >= _queue.length) break;
+        // The user picked something else while we were retrying.
+        if (generation != _generation ||
+            idx == null ||
+            idx >= _queue.length ||
+            _queue[idx].id != track.id) {
+          return;
+        }
         final updated = Track(
           id: track.id,
           title: track.title,
@@ -457,22 +615,56 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
           music: track.music,
         );
         _queue[idx] = updated;
+        _acceptedIndex = idx;
         try {
           await _player.setAudioSources(
             _queue.map(_source).toList(),
             initialIndex: idx,
+            initialPosition: position,
           );
-          await _player.play();
+          // play() only completes when playback stops, so do not wait for it.
+          unawaited(_player.play());
           debugPrint('Bitrate fallback succeeded: $url');
+          return;
+        } on PlayerInterruptedException {
           return;
         } catch (retryError) {
           debugPrint('Bitrate fallback failed ($url): $retryError');
+        } finally {
+          if (generation == _generation) _acceptedIndex = null;
         }
       }
       _errors.add("Couldn't play this song (${e.code})");
     } finally {
       _retryingBitrate = false;
     }
+  }
+
+  void _onDiscontinuity(PositionDiscontinuity change) {
+    if (change.reason != PositionDiscontinuityReason.autoAdvance) return;
+    // Replacing or reordering sources can also report an auto advance, so
+    // check that the song being left was really at its end.
+    final before = change.previousEvent;
+    if (before.processingState != ProcessingState.ready &&
+        before.processingState != ProcessingState.buffering) {
+      return;
+    }
+    final length = before.duration;
+    if (length != null) {
+      final elapsed = _player.playing
+          ? DateTime.now().difference(before.updateTime) * _player.speed
+          : Duration.zero;
+      if (before.updatePosition + elapsed <
+          length - const Duration(seconds: 3)) {
+        return;
+      }
+    }
+    _onTrackFinished();
+  }
+
+  void _onTrackFinished() {
+    _finished.add(null);
+    unawaited(InAppReviewController.recordFinishedSong());
   }
 
   void _onIndexChanged(int? index) {
@@ -521,6 +713,7 @@ class PlayerController extends ChangeNotifier with WidgetsBindingObserver {
       s.cancel();
     }
     _errors.close();
+    _finished.close();
     _player.dispose();
     super.dispose();
   }

@@ -58,6 +58,10 @@ class EqualizerController extends ChangeNotifier {
   EqualizerPreset _preset = EqualizerPreset.flat;
   List<double> _gains = List.of(EqualizerPreset.flat.defaultGains);
 
+  /// The equalizer is an Android system effect. There is none on iPhone.
+  static bool get isSupported =>
+      defaultTargetPlatform == TargetPlatform.android;
+
   bool get enabled => _enabled;
   EqualizerPreset get preset => _preset;
   List<double> get gains => List.unmodifiable(_gains);

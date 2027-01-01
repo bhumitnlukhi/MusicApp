@@ -8,9 +8,9 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  // Regression: disposing the TextEditingController as soon as showDialog
-  // returned crashed while the dialog was still animating closed.
-  testWidgets('create playlist dialog closes without errors', (tester) async {
+  // Regression: disposing the TextEditingController as soon as the route
+  // returned crashed while it was still animating closed.
+  testWidgets('create playlist sheet closes without errors', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final library = await LibraryController.load();
     UserPlaylist? created;
@@ -33,12 +33,18 @@ void main() {
 
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
+    // An empty name keeps the sheet open and says why.
+    await tester.tap(find.text('Create'));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter a playlist name'), findsOneWidget);
+    expect(library.playlists, isEmpty);
+
     await tester.enterText(find.byType(TextField), 'Road Trip');
     await tester.tap(find.text('Create'));
     await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
-    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.byType(TextField), findsNothing);
     expect(created?.name, 'Road Trip');
     expect(library.playlists.single.name, 'Road Trip');
   });

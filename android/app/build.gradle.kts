@@ -37,6 +37,13 @@ android {
         versionName = flutter.versionName
     }
 
+    // sherpa-onnx also ships its C++ API, which the Dart package never loads.
+    packaging {
+        jniLibs {
+            excludes += "**/libsherpa-onnx-cxx-api.so"
+        }
+    }
+
     signingConfigs {
         if (keystorePropertiesFile.exists()) {
             create("release") {

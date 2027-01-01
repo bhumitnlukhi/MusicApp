@@ -8,15 +8,17 @@ import '../../data/models.dart';
 import '../../recommendation/controller.dart';
 import '../../state/home_controller.dart';
 import '../../state/player_controller.dart';
+import '../navigation.dart';
+import '../voice/voice_button.dart';
 import '../widgets/common.dart';
+import '../widgets/glass.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/motion.dart';
-import 'collection_screen.dart';
 import 'discover_screen.dart';
 import 'library_screen.dart';
 import 'search_screen.dart';
 
-/// The four bottom-nav tabs. Each tab keeps its scroll state (IndexedStack),
+/// The three tabs: Home, Search, Library. Each tab keeps its scroll state (IndexedStack),
 /// and the nav bar takes the current tab's light/dark theme.
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
@@ -26,11 +28,10 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> {
-  // Discover and Library are dark; Search and Liked are light.
-  static const _tabIsDark = [true, false, true, false];
-
   int _tab = 0;
   final _searchFocus = FocusNode();
+  // Keeps the tabs' state when the layout switches between bar and rail.
+  final _tabsKey = GlobalKey();
   StreamSubscription<String>? _errorSub;
   StreamSubscription<Track>? _skipSub;
 
@@ -40,7 +41,9 @@ class _HomeShellState extends State<HomeShell> {
     _errorSub = context.read<PlayerController>().errors.listen((message) {
       if (mounted) showSnack(context, message);
     });
-    _skipSub = context.read<RecommendationController>().earlySkipEvents.listen((track) {
+    _skipSub = context.read<RecommendationController>().earlySkipEvents.listen((
+      track,
+    ) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).hideCurrentSnackBar();
       ScaffoldMessenger.of(context).showSnackBar(
@@ -53,9 +56,11 @@ class _HomeShellState extends State<HomeShell> {
             },
           ),
           duration: const Duration(seconds: 4),
+          persist: false,
         ),
       );
     });
+    shellTabRequest.addListener(_onTabRequest);
     // Bind autoplay even before the user opens For You.
     context.read<RecommendationController>();
   }
@@ -64,36 +69,65 @@ class _HomeShellState extends State<HomeShell> {
   void dispose() {
     _errorSub?.cancel();
     _skipSub?.cancel();
+    shellTabRequest.removeListener(_onTabRequest);
     _searchFocus.dispose();
     super.dispose();
   }
 
+  void _onTabRequest() {
+    final tab = shellTabRequest.value;
+    if (tab == null || !mounted) return;
+    shellTabRequest.value = null;
+    _select(tab.index);
+    // A search with its words already given needs no keyboard.
+    if (tab != ShellTab.search || searchQueryRequest.value != null) return;
+    // The tab can only take focus once it is the visible one.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _searchFocus.requestFocus();
+    });
+  }
+
   void _select(int i) {
-    if (i != 1) _searchFocus.unfocus();
-    if (_tab == i && i == 0) {
+    if (i != ShellTab.search.index) _searchFocus.unfocus();
+    if (_tab == i && i == ShellTab.home.index) {
       context.read<HomeController>().setSelection('All');
     }
     setState(() => _tab = i);
   }
 
+  void _openDeviceSongs() {
+    LibraryScreen.deviceTabRequest.value++;
+    _select(ShellTab.library.index);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final dark = _tabIsDark[_tab];
     final isWide = MediaQuery.sizeOf(context).width >= 600;
 
-    final tabStack = _TabStack(
+    final tabs = _TabStack(
+      key: _tabsKey,
       index: _tab,
       children: [
-        DiscoverScreen(
-          onOpenSearch: () {
-            _select(1);
-            _searchFocus.requestFocus();
-          },
-        ),
+        DiscoverScreen(onOpenDeviceSongs: _openDeviceSongs),
         SearchScreen(focusNode: _searchFocus),
         const LibraryScreen(),
-        const CollectionScreen(source: LikedSource(), embedded: true),
       ],
+    );
+
+    // extendBody lets content scroll behind the glass, and gives the tabs a
+    // bottom padding that covers the mini player and the bar.
+    final scaffold = Scaffold(
+      extendBody: true,
+      body: tabs,
+      bottomNavigationBar: BottomBarArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const MiniPlayer(),
+            if (!isWide) _BottomNav(selected: _tab, onSelect: _select),
+          ],
+        ),
+      ),
     );
 
     return PopScope(
@@ -102,32 +136,28 @@ class _HomeShellState extends State<HomeShell> {
         if (!didPop) _select(0);
       },
       child: ThemedScreen(
-        dark: dark,
-        child: Scaffold(
-          body: isWide
-              ? Row(
-                  children: [
-                    _SideNavRail(selected: _tab, onSelect: _select),
-                    Expanded(
-                      child: Column(
-                        children: [
-                          Expanded(child: tabStack),
-                          const MiniPlayer(),
-                        ],
-                      ),
+        child: Builder(
+          builder: (context) => isWide
+              // The rail sits outside the Scaffold, so snack bars and the
+              // mini player stay to its right.
+              ? Material(
+                  color: context.palette.bg,
+                  child: AppBackdrop(
+                    child: Row(
+                      children: [
+                        _SideNavRail(selected: _tab, onSelect: _select),
+                        Expanded(
+                          child: MediaQuery.removePadding(
+                            context: context,
+                            removeLeft: true,
+                            child: scaffold,
+                          ),
+                        ),
+                      ],
                     ),
-                  ],
+                  ),
                 )
-              : tabStack,
-          bottomNavigationBar: isWide
-              ? null
-              : Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const MiniPlayer(),
-                    _BottomNav(selected: _tab, onSelect: _select),
-                  ],
-                ),
+              : scaffold,
         ),
       ),
     );
@@ -137,7 +167,7 @@ class _HomeShellState extends State<HomeShell> {
 /// Like an [IndexedStack] (every tab keeps its state), but the incoming tab
 /// fades in while rising slightly forward in depth.
 class _TabStack extends StatelessWidget {
-  const _TabStack({required this.index, required this.children});
+  const _TabStack({super.key, required this.index, required this.children});
 
   final int index;
   final List<Widget> children;
@@ -226,93 +256,94 @@ class _TabPageState extends State<_TabPage>
   }
 }
 
-/// Floating nav with a pill that glides to the selected tab.
+const _navItems = [
+  (Icons.home_outlined, Icons.home_rounded, 'Home'),
+  (Icons.search_rounded, Icons.search_rounded, 'Search'),
+  (Icons.library_music_outlined, Icons.library_music_rounded, 'Library'),
+];
+
+/// Floating glass bar across the bottom.
 class _BottomNav extends StatelessWidget {
   const _BottomNav({required this.selected, required this.onSelect});
 
   final int selected;
   final ValueChanged<int> onSelect;
 
-  static const _items = [
-    (Icons.home_outlined, Icons.home_rounded, 'Home'),
-    (Icons.search_rounded, Icons.search_rounded, 'Search'),
-    (Icons.library_music_outlined, Icons.library_music_rounded, 'Library'),
-    (Icons.favorite_border_rounded, Icons.favorite_rounded, 'Liked'),
-  ];
+  @override
+  Widget build(BuildContext context) {
+    final bar = GlassBar(
+      child: Row(
+        children: [
+          for (var i = 0; i < _navItems.length; i++)
+            Expanded(
+              child: _NavItem(
+                index: i,
+                selected: i == selected,
+                onTap: () => onSelect(i),
+              ),
+            ),
+        ],
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: voiceSupported(context)
+          ? Row(
+              children: [
+                Expanded(child: bar),
+                const SizedBox(width: 8),
+                const VoiceButton(blurred: true),
+              ],
+            )
+          : bar,
+    );
+  }
+}
+
+/// One destination: icon over label. The selected one has a filled icon and a
+/// heavier label besides the accent color.
+class _NavItem extends StatelessWidget {
+  const _NavItem({
+    required this.index,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final int index;
+  final bool selected;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final pill = p.isDark ? p.accent : AppColors.ink;
-    return Container(
-      decoration: BoxDecoration(
-        color: p.bg,
-        border: Border(top: BorderSide(color: p.border)),
-      ),
-      child: SafeArea(
-        top: false,
-        child: SizedBox(
-          height: 64,
-          child: Stack(
+    final (icon, selectedIcon, label) = _navItems[index];
+    final color = selected ? p.accentText : p.muted;
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: Pressable(
+        onTap: onTap,
+        scale: 0.9,
+        tilt: 0,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 58, minWidth: 64),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              // Sliding selection pill (each slot is a quarter of the width).
-              AnimatedAlign(
-                duration: Motion.medium,
-                curve: Curves.easeOutCubic,
-                alignment: Alignment(
-                  -1 + 2 * selected / (_items.length - 1),
-                  0,
-                ),
-                child: FractionallySizedBox(
-                  widthFactor: 1 / _items.length,
-                  heightFactor: 1,
-                  // Wraps both the icon and its label, with even margins.
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 5,
-                    ),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 600),
-                      decoration: BoxDecoration(
-                        color: pill.withValues(alpha: p.isDark ? 0.16 : 0.08),
-                        borderRadius: BorderRadius.circular(18),
-                        boxShadow: [
-                          if (p.isDark)
-                            BoxShadow(
-                              color: p.accent.withValues(alpha: 0.22),
-                              blurRadius: 18,
-                              spreadRadius: -4,
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
+              const SizedBox(height: 6),
+              Icon(selected ? selectedIcon : icon, size: 24, color: color),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppText.ui(
+                  13,
+                  weight: selected ? FontWeight.w700 : FontWeight.w500,
+                  color: color,
                 ),
               ),
-              Row(
-                children: [
-                  for (var i = 0; i < _items.length; i++)
-                    Expanded(
-                      child: Semantics(
-                        button: true,
-                        selected: i == selected,
-                        label: _items[i].$3,
-                        child: Pressable(
-                          onTap: () => onSelect(i),
-                          scale: 0.85,
-                          tilt: 0,
-                          child: _NavIcon(
-                            selected: i == selected,
-                            icon: _items[i].$1,
-                            selectedIcon: _items[i].$2,
-                            label: _items[i].$3,
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
+              const SizedBox(height: 6),
             ],
           ),
         ),
@@ -321,133 +352,57 @@ class _BottomNav extends StatelessWidget {
   }
 }
 
-class _NavIcon extends StatelessWidget {
-  const _NavIcon({
-    required this.selected,
-    required this.icon,
-    required this.selectedIcon,
-    required this.label,
-  });
-
-  final bool selected;
-  final IconData icon;
-  final IconData selectedIcon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-    final color = selected ? p.accentText : p.muted;
-    return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        AnimatedScale(
-          scale: selected ? 1.08 : 1,
-          duration: Motion.medium,
-          curve: Curves.easeOutCubic,
-          child: AnimatedSwitcher(
-            duration: Motion.medium,
-            transitionBuilder: (child, a) => RotationTransition(
-              turns: Tween(begin: -0.1, end: 0.0).animate(a),
-              child: FadeTransition(opacity: a, child: child),
-            ),
-            child: Icon(
-              selected ? selectedIcon : icon,
-              key: ValueKey(selected),
-              size: 24,
-              color: color,
-            ),
-          ),
-        ),
-        const SizedBox(height: 4),
-        AnimatedDefaultTextStyle(
-          duration: Motion.medium,
-          style: AppText.ui(
-            10,
-            weight: selected ? FontWeight.w700 : FontWeight.w500,
-            color: color,
-            letterSpacing: 0.3,
-          ),
-          child: Text(label, maxLines: 1),
-        ),
-      ],
-    );
-  }
-}
-
+/// The same destinations as a floating glass column on wide screens.
 class _SideNavRail extends StatelessWidget {
   const _SideNavRail({required this.selected, required this.onSelect});
 
   final int selected;
   final ValueChanged<int> onSelect;
 
-  static const _items = [
-    (Icons.home_outlined, Icons.home_rounded, 'Home'),
-    (Icons.search_rounded, Icons.search_rounded, 'Search'),
-    (Icons.library_music_outlined, Icons.library_music_rounded, 'Library'),
-    (Icons.favorite_border_rounded, Icons.favorite_rounded, 'Liked'),
-  ];
-
   @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-    final pill = p.isDark ? p.accent : AppColors.ink;
-
-    return Container(
-      width: 84,
-      decoration: BoxDecoration(
-        color: p.bg,
-        border: Border(right: BorderSide(color: p.border)),
-      ),
-      child: SafeArea(
-        right: false,
-        child: SingleChildScrollView(
-          physics: const ClampingScrollPhysics(),
-          child: Column(
-            children: [
-              const SizedBox(height: 12),
-              Text(
-                'MELOFY',
-                style: AppText.ui(
-                  11,
-                  weight: FontWeight.w900,
-                  color: p.accentText,
-                  letterSpacing: 2,
-                ),
-              ),
-              const SizedBox(height: 12),
-              for (var i = 0; i < _items.length; i++)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
-                  child: Semantics(
-                    button: true,
-                    selected: i == selected,
-                    label: _items[i].$3,
-                    child: Pressable(
-                      onTap: () => onSelect(i),
-                      scale: 0.88,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(vertical: 8),
-                        decoration: BoxDecoration(
-                          color: i == selected
-                              ? pill.withValues(alpha: p.isDark ? 0.2 : 0.1)
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: _NavIcon(
-                          selected: i == selected,
-                          icon: _items[i].$1,
-                          selectedIcon: _items[i].$2,
-                          label: _items[i].$3,
-                        ),
-                      ),
+  Widget build(BuildContext context) => SafeArea(
+    right: false,
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(12, 12, 0, 12),
+      child: GlassBar(
+        child: IntrinsicWidth(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(
+              minWidth: 88,
+              minHeight: double.infinity,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 12,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (var i = 0; i < _navItems.length; i++)
+                          _NavItem(
+                            index: i,
+                            selected: i == selected,
+                            onTap: () => onSelect(i),
+                          ),
+                      ],
                     ),
                   ),
                 ),
-            ],
+                if (voiceSupported(context))
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 12),
+                    child: Center(child: VoiceButton()),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
-    );
-  }
+    ),
+  );
 }

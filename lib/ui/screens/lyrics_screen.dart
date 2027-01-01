@@ -7,13 +7,23 @@ import '../../state/library_controller.dart';
 import '../../state/lyrics_controller.dart';
 import '../../state/player_controller.dart';
 import '../widgets/common.dart';
+import '../widgets/glass.dart';
 import '../widgets/lyrics_offset_dialog.dart';
 import '../widgets/motion.dart';
+import '../widgets/ribbon.dart';
 
-/// Synced lyrics with kinetic focus, word-level karaoke, timing offset,
-/// and optional translation / romanization lines.
-class LyricsScreen extends StatelessWidget {
+/// Synced lyrics that follow the song, with translation and timing controls.
+class LyricsScreen extends StatefulWidget {
   const LyricsScreen({super.key});
+
+  @override
+  State<LyricsScreen> createState() => _LyricsScreenState();
+}
+
+class _LyricsScreenState extends State<LyricsScreen> {
+  bool _timing = false;
+
+  void _toggleTiming() => setState(() => _timing = !_timing);
 
   @override
   Widget build(BuildContext context) {
@@ -21,59 +31,89 @@ class LyricsScreen extends StatelessWidget {
     final track = player.current;
 
     return ThemedScreen(
-      dark: false,
       child: Builder(
-        builder: (context) {
-          final p = context.palette;
-          return Scaffold(
-            body: SafeArea(
+        builder: (context) => Scaffold(
+          body: AppBackdrop(
+            child: SafeArea(
               child: track == null
-                  ? const Center(
-                      child: MessageView(
-                        icon: Icons.lyrics_outlined,
-                        title: 'Nothing playing',
-                      ),
+                  ? MessageView(
+                      icon: Icons.lyrics_outlined,
+                      title: 'Nothing playing',
+                      subtitle: 'Play a song to see its lyrics.',
+                      actionLabel: 'Close',
+                      onAction: () => Navigator.pop(context),
                     )
-                  : Column(
-                      children: [
-                        _Header(track: track),
-                        _Toolbar(),
-                        Expanded(child: _LyricsPane(trackId: track.id)),
-                        const _BottomControls(),
-                      ],
+                  : LayoutBuilder(
+                      builder: (context, box) => _layout(box, track),
                     ),
             ),
-            floatingActionButtonLocation:
-                FloatingActionButtonLocation.centerFloat,
-            floatingActionButton: track == null
-                ? null
-                : Padding(
-                    padding: const EdgeInsets.only(bottom: 88),
-                    child: _FloatingControls(palette: p),
-                  ),
-          );
-        },
+          ),
+        ),
       ),
+    );
+  }
+
+  Widget _layout(BoxConstraints box, Track track) {
+    final header = _Header(
+      track: track,
+      timingOpen: _timing,
+      onTiming: _toggleTiming,
+    );
+    final panel = _timing ? LyricsTimingPanel(onDone: _toggleTiming) : null;
+    final lyrics = _LyricsPane(trackId: track.id);
+    final controls = _Controls(track: track);
+
+    // Short and wide: controls beside the lyrics, so the lines keep the height.
+    if (box.maxWidth > box.maxHeight && box.maxHeight < 600) {
+      return Row(
+        children: [
+          Expanded(child: lyrics),
+          SizedBox(
+            width: box.maxWidth * 0.46,
+            child: SingleChildScrollView(
+              child: Column(children: [header, ?panel, controls]),
+            ),
+          ),
+        ],
+      );
+    }
+    return Column(
+      children: [
+        header,
+        if (panel != null) Flexible(child: SingleChildScrollView(child: panel)),
+        Expanded(child: lyrics),
+        controls,
+      ],
     );
   }
 }
 
 class _Header extends StatelessWidget {
-  const _Header({required this.track});
+  const _Header({
+    required this.track,
+    required this.timingOpen,
+    required this.onTiming,
+  });
 
   final Track track;
+  final bool timingOpen;
+  final VoidCallback onTiming;
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final liked = context.select<LibraryController, bool>(
-      (l) => l.isLiked(track.id),
+    final hasLyrics = context.select<LyricsController, bool>(
+      (c) => c.lyrics?.isSynced ?? false,
     );
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 12, 8, 8),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
       child: Row(
         children: [
-          Artwork(url: track.imageUrl, size: 44, radius: 3),
+          GlassIconButton(
+            Icons.keyboard_arrow_down_rounded,
+            tooltip: 'Close',
+            onTap: () => Navigator.pop(context),
+          ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -83,27 +123,35 @@ class _Header extends StatelessWidget {
                   track.title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: AppText.ui(14, weight: FontWeight.w600, color: p.fg),
+                  style: AppText.ui(16, weight: FontWeight.w700, color: p.fg),
                 ),
                 Text(
                   track.artist,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: AppText.ui(11.5, color: p.muted),
+                  style: AppText.ui(14, color: p.muted),
                 ),
               ],
             ),
           ),
-          IconBtn(
-            liked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-            tooltip: liked ? 'Unlike' : 'Like',
-            onTap: () => context.read<LibraryController>().toggleLike(track),
-          ),
-          IconBtn(
-            Icons.keyboard_arrow_down_rounded,
-            size: 28,
-            tooltip: 'Close',
-            onTap: () => Navigator.pop(context),
+          if (hasLyrics) ...[
+            const SizedBox(width: 8),
+            GlassIconButton(
+              timingOpen ? Icons.timer_rounded : Icons.timer_outlined,
+              tooltip: timingOpen ? 'Hide lyric timing' : 'Adjust lyric timing',
+              color: timingOpen ? p.accentText : null,
+              onTap: onTiming,
+            ),
+          ],
+          PopupMenuButton<void>(
+            tooltip: 'More',
+            icon: Icon(Icons.more_vert_rounded, color: p.fg),
+            itemBuilder: (_) => [
+              PopupMenuItem(
+                onTap: context.read<LyricsController>().reload,
+                child: const Text('Reload lyrics'),
+              ),
+            ],
           ),
         ],
       ),
@@ -111,97 +159,73 @@ class _Header extends StatelessWidget {
   }
 }
 
-class _Toolbar extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-    final source = context.select<LyricsController, LyricsSource?>(
-      (c) => c.lyrics?.source,
-    );
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 0, 20, 0),
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 12),
-        decoration: BoxDecoration(
-          border: Border(
-            top: BorderSide(color: p.border),
-            bottom: BorderSide(color: p.border),
-          ),
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                'LYRICS',
-                style: AppText.ui(
-                  11,
-                  weight: FontWeight.w700,
-                  color: p.fg,
-                  letterSpacing: 1.2,
-                ),
-              ),
-            ),
-            if (source != null && source != LyricsSource.unknown)
-              Text(
-                _sourceLabel(source),
-                style: AppText.ui(10.5, color: p.muted),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
+class _Controls extends StatelessWidget {
+  const _Controls({required this.track});
 
-  String _sourceLabel(LyricsSource source) => switch (source) {
-        LyricsSource.cache => 'Offline cache',
-        LyricsSource.lrclib => 'LRCLIB',
-        LyricsSource.lyricsOvh => 'lyrics.ovh',
-        LyricsSource.embedded => 'Embedded',
-        LyricsSource.unknown => '',
-      };
-}
-
-class _FloatingControls extends StatelessWidget {
-  const _FloatingControls({required this.palette});
-
-  final AppPalette palette;
+  final Track track;
 
   @override
   Widget build(BuildContext context) {
+    final player = context.watch<PlayerController>();
     final lyrics = context.watch<LyricsController>();
+    final liked = context.select<LibraryController, bool>(
+      (l) => l.isLiked(track.id),
+    );
     final hasTranslation = lyrics.lyrics?.hasTranslation == true;
-    final p = palette;
 
-    return Material(
-      color: p.surface.withValues(alpha: 0.96),
-      elevation: 8,
-      shadowColor: Colors.black26,
-      borderRadius: BorderRadius.circular(28),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-        child: Row(
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      child: GlassCard(
+        radius: 24,
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+        child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            _ChipBtn(
-              icon: Icons.timer_outlined,
-              label: lyrics.offsetLabel,
-              tooltip: 'Adjust timing',
-              onTap: () => showLyricsOffsetDialog(context),
-            ),
-            if (hasTranslation)
-              _ChipBtn(
-                icon: lyrics.showTranslation
-                    ? Icons.translate_rounded
-                    : Icons.translate_outlined,
-                label: lyrics.showTranslation ? 'ON' : 'OFF',
-                tooltip: 'Translation / romanization',
-                active: lyrics.showTranslation,
-                onTap: lyrics.toggleTranslation,
+            RepaintBoundary(
+              child: StreamBuilder<Duration>(
+                stream: player.positionStream,
+                // Seeks once, when the finger lifts.
+                builder: (context, snap) => RibbonSeekBar(
+                  position: snap.data ?? player.position,
+                  duration: player.duration,
+                  onSeek: player.seek,
+                  playing: player.isPlaying,
+                ),
               ),
-            _ChipBtn(
-              icon: Icons.refresh_rounded,
-              tooltip: 'Reload lyrics',
-              onTap: lyrics.reload,
+            ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                if (hasTranslation)
+                  _TranslationButton(
+                    on: lyrics.showTranslation,
+                    onTap: lyrics.toggleTranslation,
+                  )
+                else
+                  const SizedBox(width: 48),
+                IconBtn(
+                  Icons.skip_previous_rounded,
+                  size: 30,
+                  tooltip: 'Previous',
+                  onTap: player.previous,
+                ),
+                RoundPlayButton(
+                  size: 56,
+                  playing: player.isPlaying,
+                  onTap: player.togglePlay,
+                ),
+                IconBtn(
+                  Icons.skip_next_rounded,
+                  size: 30,
+                  tooltip: 'Next',
+                  onTap: player.next,
+                ),
+                HeartButton(
+                  liked: liked,
+                  onTap: () =>
+                      context.read<LibraryController>().toggleLike(track),
+                ),
+              ],
             ),
           ],
         ),
@@ -210,55 +234,24 @@ class _FloatingControls extends StatelessWidget {
   }
 }
 
-class _ChipBtn extends StatelessWidget {
-  const _ChipBtn({
-    required this.icon,
-    required this.onTap,
-    this.label,
-    this.tooltip,
-    this.active = false,
-  });
+class _TranslationButton extends StatelessWidget {
+  const _TranslationButton({required this.on, required this.onTap});
 
-  final IconData icon;
+  final bool on;
   final VoidCallback onTap;
-  final String? label;
-  final String? tooltip;
-  final bool active;
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return Pressable(
-      onTap: onTap,
-      child: Tooltip(
-        message: tooltip ?? '',
-        child: Container(
-          height: 40,
-          padding: EdgeInsets.symmetric(horizontal: label == null ? 10 : 12),
-          margin: const EdgeInsets.symmetric(horizontal: 2),
-          decoration: BoxDecoration(
-            color: active ? p.accent.withValues(alpha: 0.2) : Colors.transparent,
-            borderRadius: BorderRadius.circular(20),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 18, color: active ? p.accentText : p.fg),
-              if (label != null) ...[
-                const SizedBox(width: 6),
-                Text(
-                  label!,
-                  style: AppText.ui(
-                    11,
-                    weight: FontWeight.w700,
-                    color: active ? p.accentText : p.fg,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
+    return IconButton(
+      onPressed: onTap,
+      tooltip: on ? 'Hide translation' : 'Show translation',
+      isSelected: on,
+      constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+      style: IconButton.styleFrom(
+        side: on ? BorderSide(color: p.accentText) : null,
       ),
+      icon: Icon(Icons.translate_rounded, color: on ? p.accentText : p.muted),
     );
   }
 }
@@ -271,34 +264,51 @@ class _LyricsPane extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ctrl = context.watch<LyricsController>();
-    if (ctrl.loading && ctrl.lyrics == null) {
-      return const LoadingView();
-    }
-    if (ctrl.error != null && ctrl.lyrics == null) {
-      return MessageView(
-        icon: Icons.wifi_off_rounded,
-        title: "Couldn't load lyrics",
-        subtitle: 'Check your connection and try again.',
-        actionLabel: 'Retry',
-        onAction: ctrl.reload,
+    final lyrics = ctrl.lyrics;
+
+    if (lyrics == null && ctrl.loading) {
+      return Semantics(
+        label: 'Loading lyrics',
+        child: const Center(child: LoadingView()),
       );
     }
-    final lyrics = ctrl.lyrics;
-    if (lyrics == null) {
-      return const Center(
+    if (lyrics == null && ctrl.error != null) {
+      return Center(
         child: MessageView(
-          icon: Icons.lyrics_outlined,
-          title: 'No lyrics for this song',
-          subtitle:
-              'Tried LRCLIB and a plain-text fallback. '
-              'Not every track has lyrics yet.',
+          icon: Icons.wifi_off_rounded,
+          title: "Couldn't load lyrics",
+          subtitle: 'Check your connection and try again.',
+          actionLabel: 'Retry',
+          onAction: ctrl.reload,
         ),
       );
     }
-    return _LyricsBody(
-      key: ValueKey('$trackId-${ctrl.offsetMs}'),
-      lyrics: lyrics,
-      showTranslation: ctrl.showTranslation,
+    if (lyrics == null || lyrics.lines.isEmpty) {
+      final instrumental = lyrics?.instrumental ?? false;
+      return Center(
+        child: MessageView(
+          icon: Icons.lyrics_outlined,
+          title: instrumental
+              ? 'This song has no words'
+              : 'No lyrics for this song',
+          subtitle: instrumental
+              ? 'It is marked as instrumental.'
+              : 'We could not find the words yet.',
+          actionLabel: instrumental ? null : 'Try again',
+          onAction: instrumental ? null : ctrl.reload,
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: GlassCard(
+        radius: 24,
+        child: _LyricsBody(
+          key: ValueKey(trackId),
+          lyrics: lyrics,
+          showTranslation: ctrl.showTranslation,
+        ),
+      ),
     );
   }
 }
@@ -318,28 +328,19 @@ class _LyricsBody extends StatefulWidget {
 }
 
 class _LyricsBodyState extends State<_LyricsBody> {
-  final ScrollController _scrollController = ScrollController();
-  final Map<int, GlobalKey> _lineKeys = {};
-  int _active = -1;
-  int _activeWord = -1;
+  final _lineKeys = <int, GlobalKey>{};
+  int _followed = -1;
 
-  late final Stream<({int line, int word})> _activeStream = context
+  /// Only ticks when the line or word changes.
+  late final Stream<({int line, int word})> _changes = context
       .read<PlayerController>()
       .positionStream
       .map(_activeAt)
       .distinct();
 
-  GlobalKey _keyFor(int i) => _lineKeys.putIfAbsent(i, GlobalKey.new);
-
   ({int line, int word}) _activeAt(Duration position) {
     final lines = widget.lyrics.lines;
-    if (lines.isEmpty || !widget.lyrics.isSynced) {
-      return (line: -1, word: -1);
-    }
-    if (lines.first.time == null || lines.first.time! > position) {
-      return (line: -1, word: -1);
-    }
-    int low = 0, high = lines.length - 1, line = -1;
+    var low = 0, high = lines.length - 1, line = -1;
     while (low <= high) {
       final mid = (low + high) >> 1;
       final time = lines[mid].time;
@@ -351,7 +352,7 @@ class _LyricsBodyState extends State<_LyricsBody> {
       }
     }
     var word = -1;
-    if (line >= 0 && lines[line].hasWords) {
+    if (line >= 0) {
       final words = lines[line].words;
       for (var i = 0; i < words.length; i++) {
         if (words[i].time <= position) word = i;
@@ -361,301 +362,165 @@ class _LyricsBodyState extends State<_LyricsBody> {
   }
 
   void _follow(int index) {
-    if (index == _active || index < 0) return;
-    _active = index;
-    final key = _lineKeys[index];
-    final ctx = key?.currentContext;
-    if (ctx != null) {
+    if (index == _followed || index < 0) return;
+    _followed = index;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final line = _lineKeys[index]?.currentContext;
+      if (!mounted || line == null) return;
       Scrollable.ensureVisible(
-        ctx,
-        alignment: 0.35,
-        duration: const Duration(milliseconds: 380),
+        line,
+        alignment: 0.4,
+        duration: Motion.reduced(context) ? Duration.zero : Motion.slow,
         curve: Curves.easeOutCubic,
       );
-      return;
-    }
-    if (_scrollController.hasClients) {
-      final targetOffset = (index * 52.0).clamp(
-        0.0,
-        _scrollController.position.maxScrollExtent,
-      );
-      _scrollController.animateTo(
-        targetOffset,
-        duration: const Duration(milliseconds: 350),
-        curve: Curves.easeOutCubic,
-      );
-    }
-  }
-
-  @override
-  void dispose() {
-    _scrollController.dispose();
-    super.dispose();
+    });
   }
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
     final player = context.read<PlayerController>();
     final lines = widget.lyrics.lines;
+    final synced = widget.lyrics.isSynced;
 
-    if (!widget.lyrics.isSynced) {
-      return ListView.builder(
-        padding: const EdgeInsets.fromLTRB(20, 20, 20, 140),
-        itemCount: lines.length,
-        itemBuilder: (context, i) => Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6),
+    return StreamBuilder<({int line, int word})>(
+      stream: synced ? _changes : null,
+      builder: (context, _) {
+        final active = synced
+            ? _activeAt(player.position)
+            : (line: -1, word: -1);
+        _follow(active.line);
+        return SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(12, 24, 12, 24),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(lines[i].text, style: AppText.mono(13.5, color: p.fg)),
-              if (widget.showTranslation &&
-                  lines[i].translation != null &&
-                  lines[i].translation!.isNotEmpty)
+              for (var i = 0; i < lines.length; i++)
+                _Line(
+                  key: _lineKeys.putIfAbsent(i, GlobalKey.new),
+                  line: lines[i],
+                  synced: synced,
+                  active: i == active.line,
+                  activeWord: i == active.line ? active.word : -1,
+                  showTranslation: widget.showTranslation,
+                  onTap: lines[i].time == null
+                      ? null
+                      : () => player.seek(lines[i].time!),
+                ),
+              if (_sourceName(widget.lyrics.source) case final source?)
                 Padding(
-                  padding: const EdgeInsets.only(top: 2),
+                  padding: const EdgeInsets.fromLTRB(12, 16, 12, 0),
                   child: Text(
-                    lines[i].translation!,
-                    style: AppText.ui(12, color: p.muted),
+                    'Lyrics from $source',
+                    style: AppText.ui(13, color: context.palette.muted),
                   ),
                 ),
             ],
           ),
-        ),
-      );
-    }
-
-    return StreamBuilder<({int line, int word})>(
-      stream: _activeStream,
-      initialData: _activeAt(player.position),
-      builder: (context, snap) {
-        final active = snap.data?.line ?? -1;
-        final activeWord = snap.data?.word ?? -1;
-        _activeWord = activeWord;
-        _follow(active);
-        return ListView.builder(
-          controller: _scrollController,
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 160),
-          itemCount: lines.length,
-          itemBuilder: (context, i) {
-            final isActive = i == active;
-            final line = lines[i];
-            final distance = active < 0 ? 2 : (i - active).abs();
-            final opacity = isActive
-                ? 1.0
-                : distance == 0
-                    ? 1.0
-                    : distance == 1
-                        ? 0.55
-                        : distance == 2
-                            ? 0.35
-                            : 0.22;
-
-            return RepaintBoundary(
-              key: _keyFor(i),
-              child: GestureDetector(
-                onTap: () {
-                  final t = line.time;
-                  if (t != null) player.seek(t);
-                },
-                behavior: HitTestBehavior.opaque,
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 420),
-                  curve: Curves.easeOutCubic,
-                  margin: const EdgeInsets.symmetric(vertical: 4),
-                  padding: EdgeInsets.fromLTRB(isActive ? 12 : 0, 6, 8, 6),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border(
-                      left: BorderSide(
-                        color: isActive ? p.accent : Colors.transparent,
-                        width: 3,
-                      ),
-                    ),
-                    boxShadow: isActive
-                        ? [
-                            BoxShadow(
-                              color: p.accent.withValues(alpha: 0.18),
-                              blurRadius: 18,
-                              spreadRadius: -4,
-                              offset: const Offset(0, 4),
-                            ),
-                          ]
-                        : null,
-                  ),
-                  child: AnimatedScale(
-                    scale: isActive ? 1.05 : 1,
-                    alignment: Alignment.centerLeft,
-                    duration: const Duration(milliseconds: 420),
-                    curve: Curves.easeOutCubic,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        if (isActive && line.hasWords)
-                          _WordLine(
-                            words: line.words,
-                            activeWord: _activeWord,
-                            accent: p.accent,
-                            fg: p.fg,
-                            muted: p.muted,
-                          )
-                        else
-                          AnimatedDefaultTextStyle(
-                            duration: Motion.medium,
-                            style: AppText.mono(
-                              13.5,
-                              color: (isActive ? p.fg : p.muted)
-                                  .withValues(alpha: opacity),
-                              weight:
-                                  isActive ? FontWeight.w700 : FontWeight.w400,
-                            ),
-                            child: Text(
-                              line.text.isEmpty ? '♪' : line.text,
-                            ),
-                          ),
-                        if (widget.showTranslation &&
-                            line.translation != null &&
-                            line.translation!.isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.only(top: 3),
-                            child: Text(
-                              line.translation!,
-                              style: AppText.ui(
-                                12,
-                                color: p.muted.withValues(
-                                  alpha: isActive ? 0.9 : opacity * 0.85,
-                                ),
-                              ),
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            );
-          },
         );
       },
     );
   }
 }
 
-class _WordLine extends StatelessWidget {
-  const _WordLine({
-    required this.words,
+String? _sourceName(LyricsSource source) => switch (source) {
+  LyricsSource.cache => 'saved copy',
+  LyricsSource.lrclib => 'LRCLIB',
+  LyricsSource.lyricsOvh => 'lyrics.ovh',
+  LyricsSource.embedded => 'the song file',
+  LyricsSource.unknown => null,
+};
+
+class _Line extends StatelessWidget {
+  const _Line({
+    super.key,
+    required this.line,
+    required this.synced,
+    required this.active,
     required this.activeWord,
-    required this.accent,
-    required this.fg,
-    required this.muted,
+    required this.showTranslation,
+    required this.onTap,
   });
 
-  final List<LyricWord> words;
+  final LyricLine line;
+  final bool synced;
+  final bool active;
   final int activeWord;
-  final Color accent;
-  final Color fg;
-  final Color muted;
-
-  @override
-  Widget build(BuildContext context) {
-    return Wrap(
-      spacing: 5,
-      runSpacing: 4,
-      children: [
-        for (var i = 0; i < words.length; i++)
-          AnimatedDefaultTextStyle(
-            duration: const Duration(milliseconds: 160),
-            style: AppText.mono(
-              13.5,
-              color: i <= activeWord ? fg : muted.withValues(alpha: 0.45),
-              weight: i == activeWord ? FontWeight.w800 : FontWeight.w500,
-            ),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                border: Border(
-                  bottom: BorderSide(
-                    color: i == activeWord ? accent : Colors.transparent,
-                    width: 2,
-                  ),
-                ),
-              ),
-              child: Text(words[i].text),
-            ),
-          ),
-      ],
-    );
-  }
-}
-
-class _BottomControls extends StatelessWidget {
-  const _BottomControls();
+  final bool showTranslation;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final player = context.watch<PlayerController>();
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
-      child: Column(
-        children: [
-          RepaintBoundary(
-            child: StreamBuilder<Duration>(
-              stream: player.positionStream,
-              builder: (context, snap) {
-                final pos = snap.data ?? player.position;
-                final total = player.duration;
-                final max = total.inMilliseconds.toDouble();
-                return Column(
-                  children: [
-                    SliderTheme(
-                      data: SliderThemeData(
-                        trackHeight: 3,
-                        activeTrackColor: p.accent,
-                        inactiveTrackColor: p.border,
-                        thumbColor: p.accent,
-                        overlayShape: SliderComponentShape.noOverlay,
-                        thumbShape: const RoundSliderThumbShape(
-                          enabledThumbRadius: 5,
-                        ),
-                      ),
-                      child: Slider(
-                        value: max == 0
-                            ? 0
-                            : pos.inMilliseconds.clamp(0, max).toDouble(),
-                        max: max == 0 ? 1 : max,
-                        onChanged: max == 0
-                            ? null
-                            : (v) => player.seek(
-                                  Duration(milliseconds: v.round()),
-                                ),
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        Text(
-                          formatDuration(pos),
-                          style: AppText.ui(11, color: p.muted),
-                        ),
-                        const Spacer(),
-                        Text(
-                          formatDuration(total),
-                          style: AppText.ui(11, color: p.muted),
-                        ),
-                      ],
-                    ),
-                  ],
-                );
-              },
+    final style = active
+        ? AppText.ui(25, weight: FontWeight.w700, color: p.fg)
+        : AppText.ui(
+            20,
+            weight: synced ? FontWeight.w600 : FontWeight.w400,
+            color: synced ? p.muted : p.fg,
+          );
+    final translation = line.translation;
+
+    final Widget words;
+    if (active && line.hasWords) {
+      words = Text.rich(
+        TextSpan(
+          children: [
+            for (var i = 0; i < line.words.length; i++) ...[
+              if (i > 0) const TextSpan(text: ' '),
+              TextSpan(
+                text: line.words[i].text,
+                style: TextStyle(
+                  color: i == activeWord
+                      ? p.accentText
+                      : (i < activeWord ? p.fg : p.muted),
+                  decoration: i == activeWord
+                      ? TextDecoration.underline
+                      : TextDecoration.none,
+                  decorationColor: p.accentText,
+                ),
+              ),
+            ],
+          ],
+        ),
+        style: style,
+      );
+    } else {
+      words = Text(line.text.isEmpty ? '♪' : line.text, style: style);
+    }
+
+    return Semantics(
+      selected: active,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 48),
+          margin: const EdgeInsets.symmetric(vertical: 2),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: active ? p.surface : null,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: active ? p.glassBorder : Colors.transparent,
             ),
           ),
-          const SizedBox(height: 8),
-          RoundPlayButton(
-            size: 56,
-            playing: player.isPlaying,
-            onTap: player.togglePlay,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              words,
+              if (showTranslation &&
+                  translation != null &&
+                  translation.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    translation,
+                    style: AppText.ui(active ? 16 : 15, color: p.muted),
+                  ),
+                ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }

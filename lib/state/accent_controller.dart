@@ -13,9 +13,8 @@ import 'player_controller.dart';
 
 /// The colors a song gives the app.
 ///
-/// * [accent] — vivid, bright tone of the cover's main color. Used for
-///   pills, the waveform, hearts, play buttons and progress bars; always light
-///   enough for ink text/icons on top.
+/// * [accent] — vivid, bright tone of the cover's main color. Only tints the
+///   player background; buttons and text keep the brand orange.
 /// * [deep] — a very dark shade of the same hue, used as the background of
 ///   Now Playing, the queue and the mini player.
 /// * [glow] — a second vivid color (the cover's next strongest hue, or a
@@ -34,9 +33,9 @@ class AccentController extends ChangeNotifier {
   }
 
   static const SongColors defaults = (
-    accent: AppColors.lime,
-    deep: AppColors.inkSurface,
-    glow: Color(0xFF3DF2E0),
+    accent: AppColors.primary,
+    deep: AppColors.inkRaised,
+    glow: Color(0xFFFC3B76),
     energy: 0.5,
   );
 
@@ -50,7 +49,7 @@ class AccentController extends ChangeNotifier {
 
   /// Hand-tuned hues for colorless covers.
   static const _neonPalette = [
-    AppColors.lime,
+    AppColors.primary,
     Color(0xFF3DF2E0), // aqua
     Color(0xFFFF5FA2), // hot pink
     Color(0xFFFF8A3D), // tangerine

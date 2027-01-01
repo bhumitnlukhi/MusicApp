@@ -1,5 +1,5 @@
 buildscript {
-    extra.set("kotlin_version", "2.1.10")
+    extra.set("kotlin_version", "2.2.20")
 }
 
 allprojects {

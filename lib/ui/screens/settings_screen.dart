@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/theme/app_theme.dart';
@@ -13,933 +12,785 @@ import '../../state/player_controller.dart';
 import '../../state/sleep_timer_controller.dart';
 import '../../state/stream_quality_controller.dart';
 import '../../state/theme_mode_controller.dart';
+import '../../voice/voice_controller.dart';
 import '../navigation.dart';
+import '../voice/voice_button.dart';
+import '../voice/voice_settings_screen.dart';
 import '../widgets/common.dart';
 import '../widgets/equalizer_sheet.dart';
-import '../widgets/motion.dart';
+import '../widgets/glass.dart';
+import '../widgets/playback_speed_sheet.dart';
 import '../widgets/sleep_timer_dialog.dart';
+import 'backup_screen.dart';
 
-/// App Settings: theme, streaming quality, personalization, cache, legal.
-class SettingsScreen extends StatelessWidget {
-  const SettingsScreen({super.key});
+/// Version shown in the app. The number is the one written into backups.
+const appVersionLabel = '${BackupService.version} (5)';
+
+/// Frame of every settings page: header, then a quiet scrolling list.
+/// [builder] gets a context that has the screen's theme.
+class SettingsPage extends StatelessWidget {
+  const SettingsPage({super.key, required this.title, required this.builder});
+
+  final String title;
+  final List<Widget> Function(BuildContext context) builder;
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    final themeController = context.watch<ThemeModeController>();
-    final qualityController = context.watch<StreamQualityController>();
-    final recoController = context.watch<RecommendationController>();
-    final personalization = context.watch<PersonalizationController>();
-    final equalizer = context.watch<EqualizerController>();
-    final sleepTimer = context.watch<SleepTimerController>();
-    final player = context.watch<PlayerController>();
-    final repo = context.read<MusicRepository>();
-
     return ThemedScreen(
-      dark: p.isDark,
       child: Scaffold(
-        body: SafeArea(
-          bottom: false,
-          child: CustomScrollView(
-            physics: const BouncingScrollPhysics(),
-            slivers: [
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                  child: Row(
+        body: AppBackdrop(
+          child: SafeArea(
+            bottom: false,
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 640),
+                child: Builder(
+                  builder: (context) => ListView(
+                    padding: EdgeInsets.only(
+                      bottom: 24 + MediaQuery.paddingOf(context).bottom,
+                    ),
                     children: [
-                      IconBtn(
-                        Icons.arrow_back_rounded,
-                        tooltip: 'Back',
-                        onTap: () => Navigator.of(context).maybePop(),
+                      ScreenHeader(
+                        title: title,
+                        onBack: () => Navigator.of(context).maybePop(),
                       ),
-                      const SizedBox(width: 8),
-                      const Expanded(
-                        child: ScreenLabel('SETTINGS // CONFIGURATION'),
-                      ),
+                      for (final child in builder(context))
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: child,
+                        ),
                     ],
                   ),
                 ),
               ),
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  child: Entrance(
-                    offset: 16,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const DisplayTitle('SETTINGS', size: 36),
-                        const SizedBox(height: 6),
-                        Text(
-                          'Configure visual theme, audio preferences, and on-device recommendations.',
-                          style: AppText.ui(13.5, color: p.muted, height: 1.5),
-                        ),
-                        const SizedBox(height: 20),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-              SliverPadding(
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                sliver: SliverList(
-                  delegate: SliverChildListDelegate([
-                    _SettingsSection(
-                      title: 'APPEARANCE & THEME',
-                      children: [
-                        _SettingsTile(
-                          icon: Icons.palette_outlined,
-                          title: 'Theme Mode',
-                          subtitle: themeController.mode.label,
-                          trailing: _Chip(label: themeController.mode.label),
-                          onTap: () => _showThemeModeDialog(context),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                          child: Text(
-                            themeController.mode.description,
-                            style: AppText.ui(11.5, color: p.muted),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    _SettingsSection(
-                      title: 'PLAYBACK & AUDIO',
-                      children: [
-                        _SettingsTile(
-                          icon: Icons.equalizer_rounded,
-                          title: 'Audio Equalizer (DSP)',
-                          subtitle: equalizer.enabled
-                              ? 'Enabled · ${equalizer.preset.label} preset'
-                              : 'Disabled · Tap to configure 5-band EQ',
-                          trailing: _Chip(
-                            label: equalizer.enabled ? equalizer.preset.label : 'Off',
-                          ),
-                          onTap: () => EqualizerSheet.show(context),
-                        ),
-                        _SettingsTile(
-                          icon: Icons.bedtime_rounded,
-                          title: 'Sleep Timer',
-                          subtitle: sleepTimer.isActive
-                              ? 'Active · ${sleepTimer.preset.label}'
-                              : 'Off · Auto-pause playback',
-                          trailing: _Chip(
-                            label: sleepTimer.isActive ? sleepTimer.preset.label : 'Off',
-                          ),
-                          onTap: () => SleepTimerDialog.show(context),
-                        ),
-                        _SettingsTile(
-                          icon: Icons.speed_rounded,
-                          title: 'Playback Speed',
-                          subtitle: '${player.speed.toStringAsFixed(1)}x normal speed',
-                          trailing: _Chip(
-                            label: '${player.speed.toStringAsFixed(1)}x',
-                          ),
-                          onTap: () => _showSpeedDialog(context, player),
-                        ),
-                        _SettingsTile(
-                          icon: Icons.high_quality_rounded,
-                          title: 'Streaming Bitrate',
-                          subtitle:
-                              '${qualityController.quality.label} · falls back on load failure',
-                          trailing: Icon(
-                            Icons.chevron_right_rounded,
-                            color: p.muted,
-                          ),
-                          onTap: () => _showBitrateDialog(context),
-                        ),
-                        _SettingsSwitchTile(
-                          icon: Icons.queue_music_rounded,
-                          title: 'Autoplay Queue',
-                          subtitle:
-                              'Automatically add similar tracks when the queue is nearly empty.',
-                          value: recoController.autoplay,
-                          onChanged: recoController.setAutoplay,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    _SettingsSection(
-                      title: 'ON-DEVICE PERSONALIZATION',
-                      children: [
-                        _SettingsSwitchTile(
-                          icon: Icons.psychology_outlined,
-                          title: 'Personalization Engine',
-                          subtitle:
-                              'Rank discovery feeds from your local listening signals.',
-                          value: recoController.personalization,
-                          onChanged: recoController.setPersonalization,
-                        ),
-                        _SettingsTile(
-                          icon: Icons.translate_rounded,
-                          title: 'Music Languages',
-                          subtitle: personalization.summary,
-                          trailing: Icon(
-                            Icons.chevron_right_rounded,
-                            color: p.muted,
-                          ),
-                          onTap: context.openLanguages,
-                        ),
-                        _SettingsTile(
-                          icon: Icons.auto_awesome_rounded,
-                          title: recoController.tasteOnboarded
-                              ? 'Retake Taste Quiz'
-                              : 'Personalize Recommendations',
-                          subtitle: recoController.tasteOnboarded
-                              ? 'Update seed artists, genres, and languages.'
-                              : 'Pick languages, artists, and genres for cold start.',
-                          trailing: Icon(
-                            Icons.chevron_right_rounded,
-                            color: p.muted,
-                          ),
-                          onTap: () => context.openTasteOnboarding(),
-                        ),
-                        if (recoController.topArtists().isNotEmpty)
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Top artists (on-device)',
-                                  style: AppText.ui(
-                                    11.5,
-                                    weight: FontWeight.w600,
-                                    color: p.muted,
-                                  ),
-                                ),
-                                const SizedBox(height: 8),
-                                Wrap(
-                                  spacing: 8,
-                                  runSpacing: 8,
-                                  children: [
-                                    for (final item
-                                        in recoController.topArtists(limit: 6))
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 10,
-                                          vertical: 6,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: p.bg,
-                                          borderRadius: BorderRadius.circular(
-                                            6,
-                                          ),
-                                          border: Border.all(color: p.border),
-                                        ),
-                                        child: Text(
-                                          item.artist,
-                                          style: AppText.ui(
-                                            12,
-                                            color: p.fg,
-                                            weight: FontWeight.w600,
-                                          ),
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                        if (recoController.blockedArtists.isNotEmpty)
-                          _SettingsTile(
-                            icon: Icons.person_off_outlined,
-                            title: 'Blocked Artists',
-                            subtitle:
-                                '${recoController.blockedArtists.length} hidden · tap to manage',
-                            onTap: () => _showBlockedArtists(context),
-                          ),
-                        if (recoController.blockedTracks.isNotEmpty)
-                          _SettingsTile(
-                            icon: Icons.block_rounded,
-                            title: 'Blocked Tracks',
-                            subtitle:
-                                '${recoController.blockedTracks.length} hidden · tap to clear all',
-                            onTap: () => _confirmClearBlockedTracks(context),
-                          ),
-                        _SettingsTile(
-                          icon: Icons.cleaning_services_outlined,
-                          title: 'Clear Candidate Cache',
-                          subtitle:
-                              'Wipe temporary network responses and API buffers.',
-                          onTap: () {
-                            repo.clearCache();
-                            recoController.engine.clearCache();
-                            showSnack(context, 'Candidate cache cleared');
-                          },
-                        ),
-                        _SettingsTile(
-                          icon: Icons.lyrics_outlined,
-                          title: 'Clear Lyrics Cache',
-                          subtitle:
-                              'Remove offline synced lyrics and timing offsets.',
-                          onTap: () async {
-                            await context.read<LyricsRepository>().clearCache();
-                            if (context.mounted) {
-                              showSnack(context, 'Lyrics cache cleared');
-                            }
-                          },
-                        ),
-                        _SettingsTile(
-                          icon: Icons.restart_alt_rounded,
-                          title: 'Reset Taste & History',
-                          subtitle:
-                              'Clear listening events and blocked items. Liked songs remain.',
-                          textColor: Colors.redAccent,
-                          onTap: () => _confirmResetDialog(context),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    _SettingsSection(
-                      title: 'PRIVACY & LEGAL',
-                      children: [
-                        _SettingsTile(
-                          icon: Icons.privacy_tip_outlined,
-                          title: 'Privacy Policy & Disclosures',
-                          subtitle:
-                              'No accounts · on-device library · what leaves the device.',
-                          trailing: Icon(
-                            Icons.chevron_right_rounded,
-                            color: p.muted,
-                          ),
-                          onTap: context.openPrivacyPolicy,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    _SettingsSection(
-                      title: 'BACKUP & RESTORE DATA',
-                      children: [
-                        _SettingsTile(
-                          icon: Icons.upload_file_rounded,
-                          title: 'Export Backup JSON',
-                          subtitle:
-                              'Export liked songs, playlists, history, and equalizer presets.',
-                          trailing: Icon(
-                            Icons.chevron_right_rounded,
-                            color: p.muted,
-                          ),
-                          onTap: () => _showExportBackupDialog(context),
-                        ),
-                        _SettingsTile(
-                          icon: Icons.download_rounded,
-                          title: 'Restore from JSON Backup',
-                          subtitle:
-                              'Import and restore library data from a JSON backup payload.',
-                          trailing: Icon(
-                            Icons.chevron_right_rounded,
-                            color: p.muted,
-                          ),
-                          onTap: () => _showRestoreBackupDialog(context),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    _SettingsSection(
-                      title: 'ABOUT MELOFY',
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Text(
-                                    'Melofy',
-                                    style: AppText.display(24, color: p.fg),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 2,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: p.surface,
-                                      borderRadius: BorderRadius.circular(4),
-                                      border: Border.all(color: p.border),
-                                    ),
-                                    child: Text(
-                                      'v1.4.0+4',
-                                      style: AppText.mono(10, color: p.muted),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                'A privacy-first, language-aware, design-led music player with an on-device recommendation engine.',
-                                style: AppText.ui(
-                                  12,
-                                  color: p.muted,
-                                  height: 1.4,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 32),
-                  ]),
-                ),
-              ),
-            ],
+            ),
           ),
         ),
       ),
     );
   }
+}
 
-  static void _showExportBackupDialog(BuildContext context) {
-    final p = context.palette;
-    final jsonStr = BackupService.exportBackupJson(context);
+class SettingsScreen extends StatelessWidget {
+  const SettingsScreen({super.key});
 
-    showDialog<void>(
-      context: context,
-      builder: (dialog) {
-        return AlertDialog(
-          backgroundColor: p.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: p.border),
-          ),
-          title: Text(
-            'Export Library Backup',
-            style: AppText.ui(18, weight: FontWeight.w700, color: p.fg),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+  @override
+  Widget build(BuildContext context) {
+    return SettingsPage(
+      title: 'Settings',
+      builder: (context) {
+        final theme = context.watch<ThemeModeController>();
+        final quality = context.watch<StreamQualityController>();
+        final reco = context.watch<RecommendationController>();
+        final personalization = context.watch<PersonalizationController>();
+        final equalizer = context.watch<EqualizerController>();
+        final sleepTimer = context.watch<SleepTimerController>();
+        final speed = context.watch<PlayerController>().speed;
+        final hiddenArtists = reco.blockedArtists.length;
+        final hiddenSongs = reco.blockedTracks.length;
+
+        return [
+          SettingsGroup(
+            title: 'Look',
             children: [
-              Text(
-                'Copy this JSON backup payload to transfer your library across devices:',
-                style: AppText.ui(12, color: p.muted),
+              SettingsRow(
+                title: 'Theme',
+                value: theme.mode.label,
+                onTap: () => _showThemeSheet(context),
               ),
-              const SizedBox(height: 10),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 180),
-                child: Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: p.bg,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: p.border),
-                  ),
-                  child: SingleChildScrollView(
-                    child: SelectableText(
-                      jsonStr,
-                      style: AppText.mono(10.5, color: p.fg),
+            ],
+          ),
+          SettingsGroup(
+            title: 'Playback',
+            children: [
+              if (EqualizerController.isSupported)
+                SettingsRow(
+                  title: 'Equalizer',
+                  value: equalizer.enabled
+                      ? 'On · ${equalizer.preset.label}'
+                      : 'Off',
+                  onTap: () => EqualizerSheet.show(context),
+                ),
+              SettingsRow(
+                title: 'Sleep timer',
+                value: sleepTimer.isActive ? sleepTimer.preset.label : 'Off',
+                onTap: () => SleepTimerDialog.show(context),
+              ),
+              SettingsRow(
+                title: 'Playback speed',
+                value: speed == 1
+                    ? 'Normal'
+                    : '${speed.toString().replaceAll(RegExp(r'\.0$'), '')}x',
+                onTap: () => showPlaybackSpeedSheet(context),
+              ),
+              SettingsRow(
+                title: 'Sound quality',
+                value: quality.quality.label,
+                onTap: () => _showQualitySheet(context),
+              ),
+              SettingsSwitchRow(
+                title: 'Autoplay',
+                help: 'Adds similar songs when the queue runs low',
+                value: reco.autoplay,
+                onChanged: reco.setAutoplay,
+              ),
+            ],
+          ),
+          if (voiceSupported(context))
+            SettingsGroup(
+              title: 'Voice',
+              children: [
+                SettingsRow(
+                  title: 'Voice',
+                  value: voiceStateLabel(context.watch<VoiceController>()),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const VoiceSettingsScreen(),
                     ),
                   ),
                 ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialog).pop(),
-              child: Text('CLOSE', style: AppText.ui(12, color: p.muted)),
+                SettingsRow(
+                  title: 'What you can say',
+                  value: 'Tap the microphone, then ask',
+                  onTap: () => openVoiceHelp(context),
+                ),
+              ],
             ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: p.accent,
-                foregroundColor: AppColors.ink,
-              ),
-              onPressed: () {
-                Clipboard.setData(ClipboardData(text: jsonStr));
-                Navigator.of(dialog).pop();
-                showSnack(context, 'Backup JSON copied to clipboard');
-              },
-              child: Text(
-                'COPY TO CLIPBOARD',
-                style: AppText.ui(12, weight: FontWeight.w700),
-              ),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  static void _showRestoreBackupDialog(BuildContext context) {
-    final p = context.palette;
-    final textController = TextEditingController();
-
-    showDialog<void>(
-      context: context,
-      builder: (dialog) {
-        return AlertDialog(
-          backgroundColor: p.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: p.border),
-          ),
-          title: Text(
-            'Restore Library Backup',
-            style: AppText.ui(18, weight: FontWeight.w700, color: p.fg),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
+          SettingsGroup(
+            title: 'Your music',
             children: [
-              Text(
-                'Paste your JSON backup payload below to restore likes, playlists, and settings:',
-                style: AppText.ui(12, color: p.muted),
+              SettingsSwitchRow(
+                title: 'Personal picks',
+                help: 'Uses what you play on this phone to order suggestions',
+                value: reco.personalization,
+                onChanged: reco.setPersonalization,
               ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: textController,
-                maxLines: 5,
-                style: AppText.mono(11, color: p.fg),
-                decoration: InputDecoration(
-                  hintText: 'Paste backup JSON here...',
-                  filled: true,
-                  fillColor: p.bg,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(8),
-                    borderSide: BorderSide(color: p.border),
+              SettingsRow(
+                title: 'Music languages',
+                value: personalization.summary,
+                onTap: context.openLanguages,
+              ),
+              SettingsRow(
+                title: reco.tasteOnboarded
+                    ? 'Retake taste quiz'
+                    : 'Take the taste quiz',
+                value: reco.tasteOnboarded
+                    ? 'Done. Change your artists, genres and languages'
+                    : 'Not done yet. Pick languages, artists and genres',
+                onTap: () => context.openTasteOnboarding(),
+              ),
+              _TopArtists(
+                names: [
+                  for (final item in reco.topArtists(limit: 6)) item.artist,
+                ],
+              ),
+              SettingsRow(
+                title: 'Hidden artists',
+                value: hiddenArtists == 0 ? 'None' : '$hiddenArtists hidden',
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const HiddenArtistsScreen(),
                   ),
                 ),
               ),
+              if (hiddenSongs > 0)
+                SettingsRow(
+                  title: 'Hidden songs',
+                  value: '$hiddenSongs hidden. Tap to allow them again',
+                  onTap: () => _showHiddenSongsSheet(context),
+                ),
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialog).pop(),
-              child: Text('CANCEL', style: AppText.ui(12, color: p.muted)),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: p.accent,
-                foregroundColor: AppColors.ink,
+          SettingsGroup(
+            title: 'Backup',
+            children: [
+              SettingsRow(
+                title: 'Save a backup',
+                value: 'Copy your library as text',
+                onTap: () => openBackupSave(context),
               ),
-              onPressed: () async {
-                final input = textController.text.trim();
-                if (input.isNotEmpty) {
-                  final ok = await BackupService.restoreBackupJson(context, input);
-                  if (dialog.mounted) Navigator.of(dialog).pop();
+              SettingsRow(
+                title: 'Restore a backup',
+                value: 'Paste a backup you copied',
+                onTap: () => openBackupRestore(context),
+              ),
+            ],
+          ),
+          SettingsGroup(
+            title: 'Clean up',
+            children: [
+              SettingsRow(
+                title: 'Clear suggestions cache',
+                value: 'Temporary music lists from the internet',
+                chevron: false,
+                onTap: () {
+                  context.read<MusicRepository>().clearCache();
+                  reco.engine.clearCache();
+                  showSnack(context, 'Suggestions cache cleared');
+                },
+              ),
+              SettingsRow(
+                title: 'Clear lyrics cache',
+                value: 'Saved lyrics and timing changes',
+                chevron: false,
+                onTap: () async {
+                  await context.read<LyricsRepository>().clearCache();
                   if (context.mounted) {
-                    showSnack(
-                      context,
-                      ok ? 'Library restored successfully!' : 'Invalid backup JSON format',
-                    );
+                    showSnack(context, 'Lyrics cache cleared');
                   }
-                }
-              },
-              child: Text(
-                'RESTORE',
-                style: AppText.ui(12, weight: FontWeight.w700),
+                },
               ),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  static void _showSpeedDialog(BuildContext context, PlayerController player) {
-    final p = context.palette;
-    showDialog<void>(
-      context: context,
-      builder: (dialog) {
-        return AlertDialog(
-          backgroundColor: p.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: p.border),
-          ),
-          title: Text(
-            'Playback Speed',
-            style: AppText.ui(18, weight: FontWeight.w700, color: p.fg),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final speed in [0.5, 0.8, 1.0, 1.25, 1.5, 2.0])
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(
-                    '${speed}x',
-                    style: AppText.ui(14, color: p.fg, weight: FontWeight.w600),
-                  ),
-                  trailing: (player.speed - speed).abs() < 0.01
-                      ? Icon(Icons.check_circle_rounded, color: p.accentText)
-                      : null,
-                  onTap: () {
-                    player.setSpeed(speed);
-                    Navigator.of(dialog).pop();
-                  },
-                ),
+              SettingsRow(
+                title: 'Reset taste and history',
+                value: 'Liked songs and playlists stay',
+                color: context.palette.error,
+                onTap: () => _showResetSheet(context),
+              ),
             ],
           ),
-        );
+          SettingsGroup(
+            title: 'About',
+            children: [
+              const SettingsRow(title: 'Version', value: appVersionLabel),
+              SettingsRow(
+                title: 'Privacy policy',
+                value: 'What stays on your phone and what is sent',
+                onTap: context.openPrivacyPolicy,
+              ),
+              SettingsRow(
+                title: 'Open source licences',
+                value: 'Software and fonts used in Melofy',
+                onTap: () => showLicensePage(
+                  context: context,
+                  applicationName: 'Melofy',
+                  applicationVersion: appVersionLabel,
+                ),
+              ),
+            ],
+          ),
+        ];
       },
     );
   }
 
-  static void _showThemeModeDialog(BuildContext context) {
-    final p = context.palette;
+  static void _showThemeSheet(BuildContext context) {
     final controller = context.read<ThemeModeController>();
-
-    showDialog<void>(
-      context: context,
-      builder: (dialog) {
-        return AlertDialog(
-          backgroundColor: p.surface,
-          surfaceTintColor: Colors.transparent,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: p.border),
-          ),
-          title: Text(
-            'Select Theme Mode',
-            style: AppText.ui(18, weight: FontWeight.w700, color: p.fg),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final mode in AppThemeMode.values)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(
-                    mode.label,
-                    style: AppText.ui(
-                      14,
-                      weight: FontWeight.w600,
-                      color: p.fg,
-                    ),
-                  ),
-                  subtitle: Text(
-                    mode.description,
-                    style: AppText.ui(11.5, color: p.muted),
-                  ),
-                  trailing: Icon(
-                    controller.mode == mode
-                        ? Icons.check_circle_rounded
-                        : Icons.circle_outlined,
-                    color: controller.mode == mode ? p.accentText : p.muted,
-                  ),
-                  onTap: () {
-                    controller.setMode(mode);
-                    Navigator.of(dialog).pop();
-                  },
-                ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  static void _showBitrateDialog(BuildContext context) {
-    final p = context.palette;
-    final controller = context.read<StreamQualityController>();
-
-    showDialog<void>(
-      context: context,
-      builder: (dialog) {
-        return AlertDialog(
-          backgroundColor: p.surface,
-          surfaceTintColor: Colors.transparent,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: p.border),
-          ),
-          title: Text(
-            'Audio Bitrate Target',
-            style: AppText.ui(18, weight: FontWeight.w700, color: p.fg),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final quality in StreamQuality.values)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(
-                    quality.label,
-                    style: AppText.ui(14, color: p.fg),
-                  ),
-                  trailing: Icon(
-                    controller.quality == quality
-                        ? Icons.check_circle_rounded
-                        : Icons.circle_outlined,
-                    color: controller.quality == quality
-                        ? p.accentText
-                        : p.muted,
-                  ),
-                  onTap: () {
-                    controller.setQuality(quality);
-                    Navigator.of(dialog).pop();
-                    showSnack(
-                      context,
-                      'Bitrate preference set to ${quality.label}',
-                    );
-                  },
-                ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  static void _confirmResetDialog(BuildContext context) {
-    final p = context.palette;
-    final recoController = context.read<RecommendationController>();
-
-    showDialog<void>(
-      context: context,
-      builder: (dialog) {
-        return AlertDialog(
-          backgroundColor: p.surface,
-          surfaceTintColor: Colors.transparent,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: p.border),
-          ),
-          title: Text(
-            'Reset Listening History?',
-            style: AppText.ui(18, weight: FontWeight.w700, color: p.fg),
-          ),
-          content: Text(
-            'This permanently deletes local recommendation events and blocked tracks/artists. Liked songs and playlists stay.',
-            style: AppText.ui(13, color: p.muted, height: 1.4),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialog).pop(),
-              child: Text('CANCEL', style: AppText.ui(13, color: p.muted)),
-            ),
-            TextButton(
-              onPressed: () {
-                recoController.reset();
-                Navigator.of(dialog).pop();
-                showSnack(context, 'Listening history reset successfully');
-              },
-              child: Text(
-                'RESET',
-                style: AppText.ui(
-                  13,
-                  weight: FontWeight.w700,
-                  color: Colors.redAccent,
-                ),
-              ),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  static void _showBlockedArtists(BuildContext context) {
-    final p = context.palette;
-    final reco = context.read<RecommendationController>();
-    final artists = reco.blockedArtists.toList()..sort();
-
-    showModalBottomSheet<void>(
-      context: context,
-      builder: (sheet) {
-        return SafeArea(
-          child: ListView(
-            shrinkWrap: true,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 12, 20, 8),
-                child: Text(
-                  'Blocked artists',
-                  style: AppText.ui(16, weight: FontWeight.w700, color: p.fg),
-                ),
-              ),
-              for (final artist in artists)
-                Material(
-                  type: MaterialType.transparency,
-                  child: ListTile(
-                    title: Text(artist, style: AppText.ui(14, color: p.fg)),
-                    trailing: TextButton(
-                      onPressed: () async {
-                        await reco.unblockArtist(artist);
-                        if (sheet.mounted) Navigator.of(sheet).pop();
-                        if (context.mounted) {
-                          showSnack(context, 'Unblocked $artist');
-                        }
-                      },
-                      child: Text(
-                        'Unblock',
-                        style: AppText.ui(13, color: p.accentText),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-
-  static void _confirmClearBlockedTracks(BuildContext context) {
-    final p = context.palette;
-    final reco = context.read<RecommendationController>();
-    showDialog<void>(
-      context: context,
-      builder: (dialog) {
-        return AlertDialog(
-          backgroundColor: p.surface,
-          surfaceTintColor: Colors.transparent,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-            side: BorderSide(color: p.border),
-          ),
-          title: Text(
-            'Clear blocked tracks?',
-            style: AppText.ui(18, weight: FontWeight.w700, color: p.fg),
-          ),
-          content: Text(
-            'Unblock all ${reco.blockedTracks.length} tracks hidden from recommendations.',
-            style: AppText.ui(13, color: p.muted, height: 1.4),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialog).pop(),
-              child: Text('CANCEL', style: AppText.ui(13, color: p.muted)),
-            ),
-            TextButton(
-              onPressed: () async {
-                for (final id in reco.blockedTracks.toList()) {
-                  await reco.unblockTrack(id);
-                }
-                if (dialog.mounted) Navigator.of(dialog).pop();
-                if (context.mounted) {
-                  showSnack(context, 'Blocked tracks cleared');
-                }
-              },
-              child: Text(
-                'CLEAR',
-                style: AppText.ui(
-                  13,
-                  weight: FontWeight.w700,
-                  color: p.accentText,
-                ),
-              ),
-            ),
-          ],
-        );
-      },
-    );
-  }
-}
-
-class _Chip extends StatelessWidget {
-  const _Chip({required this.label});
-
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: p.surface,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: p.border),
-      ),
-      child: Text(
-        label,
-        style: AppText.mono(11, color: p.accentText, weight: FontWeight.w600),
-      ),
-    );
-  }
-}
-
-class _SettingsSection extends StatelessWidget {
-  const _SettingsSection({required this.title, required this.children});
-
-  final String title;
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = context.palette;
-    return Container(
-      decoration: BoxDecoration(
-        color: p.surface,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: p.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+    showGlassSheet<void>(
+      context,
+      title: 'Theme',
+      subtitle: 'Choose how Melofy looks on this phone.',
+      builder: (sheet) => Column(
+        spacing: 8,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
-            child: Text(
-              title,
-              style: AppText.ui(
-                11,
-                weight: FontWeight.w700,
-                color: p.accentText,
-                letterSpacing: 0.5,
+          for (final mode in AppThemeMode.values)
+            _Option(
+              leading: _ThemePreview(mode),
+              title: mode.label,
+              help: mode.description,
+              selected: controller.mode == mode,
+              onTap: () {
+                controller.setMode(mode);
+                Navigator.of(sheet).pop();
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  static void _showQualitySheet(BuildContext context) {
+    final controller = context.read<StreamQualityController>();
+    showGlassSheet<void>(
+      context,
+      title: 'Sound quality',
+      subtitle:
+          'For songs you stream. If a song does not load, a lower quality '
+          'is tried.',
+      builder: (sheet) => Column(
+        spacing: 8,
+        children: [
+          for (final quality in StreamQuality.values)
+            _Option(
+              title: switch (quality) {
+                StreamQuality.high => '320 kbps',
+                StreamQuality.medium => '160 kbps',
+                StreamQuality.saver => '96 kbps',
+              },
+              help: switch (quality) {
+                StreamQuality.high => 'Best sound, uses the most data',
+                StreamQuality.medium => 'Clear sound, uses less data',
+                StreamQuality.saver => 'Uses the least data, for slow networks',
+              },
+              selected: controller.quality == quality,
+              onTap: () {
+                controller.setQuality(quality);
+                Navigator.of(sheet).pop();
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  static void _showHiddenSongsSheet(BuildContext context) {
+    final reco = context.read<RecommendationController>();
+    showGlassSheet<void>(
+      context,
+      title: 'Allow hidden songs?',
+      subtitle:
+          'Songs you hid (${reco.blockedTracks.length}) can show up in '
+          'suggestions again.',
+      builder: (sheet) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 8,
+        children: [
+          FilledButton(
+            onPressed: () async {
+              Navigator.of(sheet).pop();
+              for (final id in reco.blockedTracks.toList()) {
+                await reco.unblockTrack(id);
+              }
+              if (context.mounted) {
+                showSnack(context, 'Hidden songs allowed again');
+              }
+            },
+            child: const Text('Allow all again'),
+          ),
+          OutlinedButton(
+            onPressed: () => Navigator.of(sheet).pop(),
+            child: const Text('Keep them hidden'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static void _showResetSheet(BuildContext context) {
+    final reco = context.read<RecommendationController>();
+    showGlassSheet<void>(
+      context,
+      title: 'Reset taste and history?',
+      subtitle: 'Suggestions start fresh. This cannot be undone.',
+      builder: (sheet) {
+        final p = sheet.palette;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 8,
+          children: [
+            SettingsNote(
+              icon: Icons.delete_outline_rounded,
+              iconColor: p.error,
+              title: 'Deleted',
+              text:
+                  'Listening history used for suggestions, taste quiz '
+                  'answers, and hidden artists and songs.',
+            ),
+            SettingsNote(
+              icon: Icons.check_rounded,
+              iconColor: p.ok,
+              title: 'Stays',
+              text:
+                  'Liked songs, playlists, saved albums, followed artists, '
+                  'recently played, recent searches, music languages and '
+                  'your settings.',
+            ),
+            SettingsGroup(
+              children: [
+                SettingsRow(
+                  title: 'Save a backup first',
+                  value: 'Keeps your library, not your history or hidden items',
+                  onTap: () => openBackupSave(context),
+                ),
+              ],
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: p.error,
+                foregroundColor: p.bg,
               ),
+              onPressed: () async {
+                Navigator.of(sheet).pop();
+                await reco.reset();
+                if (context.mounted) {
+                  showSnack(context, 'Taste and history reset');
+                }
+              },
+              child: const Text('Reset', textAlign: TextAlign.center),
+            ),
+            OutlinedButton(
+              onPressed: () => Navigator.of(sheet).pop(),
+              child: const Text('Keep my taste', textAlign: TextAlign.center),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// Artists hidden from suggestions, each with "Allow again".
+class HiddenArtistsScreen extends StatelessWidget {
+  const HiddenArtistsScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return SettingsPage(
+      title: 'Hidden artists',
+      builder: (context) {
+        final p = context.palette;
+        final reco = context.watch<RecommendationController>();
+        final artists = reco.blockedArtists.toList()..sort();
+        if (artists.isEmpty) {
+          return [
+            MessageView(
+              icon: Icons.visibility_off_outlined,
+              title: 'No hidden artists',
+              subtitle: 'Artists you hide from a song show up here.',
+              actionLabel: 'Browse music',
+              onAction: () =>
+                  Navigator.of(context).popUntil((route) => route.isFirst),
+            ),
+          ];
+        }
+        return [
+          Padding(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: Text(
+              'Suggestions leave these artists out.',
+              style: AppText.ui(15, color: p.muted),
             ),
           ),
-          Divider(height: 1, color: p.border),
-          ...children,
+          SettingsGroup(
+            children: [
+              // Names are stored in lower case.
+              for (final artist in artists)
+                _HiddenArtist(
+                  name: _titleCase(artist),
+                  onAllow: () async {
+                    await reco.unblockArtist(artist);
+                    if (context.mounted) {
+                      showSnack(
+                        context,
+                        '${_titleCase(artist)} can show up again',
+                      );
+                    }
+                  },
+                ),
+            ],
+          ),
+        ];
+      },
+    );
+  }
+
+  static String _titleCase(String name) => name
+      .split(' ')
+      .map((w) => w.isEmpty ? w : w[0].toUpperCase() + w.substring(1))
+      .join(' ');
+}
+
+class _HiddenArtist extends StatelessWidget {
+  const _HiddenArtist({required this.name, required this.onAllow});
+
+  final String name;
+  final VoidCallback onAllow;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+      // The button moves under the name when both do not fit.
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 12,
+        runSpacing: 8,
+        children: [
+          Text(
+            name,
+            style: AppText.ui(16, weight: FontWeight.w600, color: p.fg),
+          ),
+          OutlinedButton(
+            onPressed: onAllow,
+            child: Text('Allow again', semanticsLabel: 'Allow $name again'),
+          ),
         ],
       ),
     );
   }
 }
 
-class _SettingsTile extends StatelessWidget {
-  const _SettingsTile({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    this.trailing,
-    this.textColor,
-    this.onTap,
-  });
+/// A titled card of rows with thin lines between them.
+class SettingsGroup extends StatelessWidget {
+  const SettingsGroup({super.key, this.title, required this.children});
 
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final Widget? trailing;
-  final Color? textColor;
-  final VoidCallback? onTap;
+  final String? title;
+  final List<Widget> children;
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return Pressable(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (title != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 16, 4, 8),
+            child: Semantics(
+              header: true,
+              child: Text(
+                title!,
+                style: AppText.ui(16, weight: FontWeight.w600, color: p.muted),
+              ),
+            ),
+          ),
+        GlassCard(
+          radius: 20,
+          child: Material(
+            type: MaterialType.transparency,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (var i = 0; i < children.length; i++) ...[
+                  if (i > 0) Divider(color: p.glassBorder),
+                  children[i],
+                ],
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// One setting: name, current value under it, chevron when it opens something.
+class SettingsRow extends StatelessWidget {
+  const SettingsRow({
+    super.key,
+    required this.title,
+    this.value,
+    this.onTap,
+    this.color,
+    this.chevron = true,
+    this.trailing,
+  });
+
+  final String title;
+  final String? value;
+  final VoidCallback? onTap;
+  final Color? color;
+  final bool chevron;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return InkWell(
       onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 56),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: AppText.ui(
+                        16,
+                        weight: FontWeight.w600,
+                        color: color ?? p.fg,
+                      ),
+                    ),
+                    if (value != null)
+                      Text(value!, style: AppText.ui(14, color: p.muted)),
+                  ],
+                ),
+              ),
+              if (trailing != null) ...[
+                const SizedBox(width: 8),
+                trailing!,
+              ] else if (onTap != null && chevron)
+                Icon(Icons.chevron_right_rounded, color: p.muted),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A row that switches something. The second line says On or Off.
+class SettingsSwitchRow extends StatelessWidget {
+  const SettingsSwitchRow({
+    super.key,
+    required this.title,
+    required this.help,
+    required this.value,
+    required this.onChanged,
+  });
+
+  final String title;
+  final String help;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return MergeSemantics(
+      child: SettingsRow(
+        title: title,
+        value: '${value ? 'On' : 'Off'} · $help',
+        onTap: () => onChanged(!value),
+        trailing: Switch(value: value, onChanged: onChanged),
+      ),
+    );
+  }
+}
+
+/// A short explanation on glass, with an icon and an optional heading.
+class SettingsNote extends StatelessWidget {
+  const SettingsNote({
+    super.key,
+    required this.icon,
+    required this.text,
+    this.title,
+    this.iconColor,
+  });
+
+  final IconData icon;
+  final String text;
+  final String? title;
+  final Color? iconColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return GlassCard(
+      padding: const EdgeInsets.all(16),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 20, color: iconColor ?? p.muted),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (title != null)
+                  Text(
+                    title!,
+                    style: AppText.ui(16, weight: FontWeight.w600, color: p.fg),
+                  ),
+                Text(text, style: AppText.ui(14, color: p.muted)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TopArtists extends StatelessWidget {
+  const _TopArtists({required this.names});
+
+  final List<String> names;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Top artists on this phone',
+            style: AppText.ui(16, weight: FontWeight.w600, color: p.fg),
+          ),
+          if (names.isEmpty)
+            Text(
+              'None yet. Play some songs first',
+              style: AppText.ui(14, color: p.muted),
+            )
+          else ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final name in names)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    decoration: ShapeDecoration(
+                      shape: StadiumBorder(side: BorderSide(color: p.border)),
+                    ),
+                    child: Text(name, style: AppText.ui(14, color: p.fg)),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// A choice in a sheet. The chosen one has an outline and a check mark.
+class _Option extends StatelessWidget {
+  const _Option({
+    required this.title,
+    required this.help,
+    required this.selected,
+    required this.onTap,
+    this.leading,
+  });
+
+  final String title;
+  final String help;
+  final bool selected;
+  final VoidCallback onTap;
+  final Widget? leading;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: GlassCard(
+        selected: selected,
+        onTap: onTap,
+        padding: const EdgeInsets.all(12),
         child: Row(
           children: [
-            Icon(icon, size: 20, color: textColor ?? p.fg),
-            const SizedBox(width: 14),
+            if (leading != null) ...[leading!, const SizedBox(width: 12)],
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
                     title,
-                    style: AppText.ui(
-                      14,
-                      weight: FontWeight.w600,
-                      color: textColor ?? p.fg,
-                    ),
+                    style: AppText.ui(16, weight: FontWeight.w600, color: p.fg),
                   ),
-                  const SizedBox(height: 2),
-                  Text(subtitle, style: AppText.ui(11.5, color: p.muted)),
+                  Text(help, style: AppText.ui(14, color: p.muted)),
                 ],
               ),
             ),
-            ?trailing,
+            if (selected) ...[
+              const SizedBox(width: 8),
+              Icon(Icons.check_circle_outline_rounded, color: p.accentText),
+            ],
           ],
         ),
       ),
@@ -947,34 +798,56 @@ class _SettingsTile extends StatelessWidget {
   }
 }
 
-class _SettingsSwitchTile extends StatelessWidget {
-  const _SettingsSwitchTile({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.value,
-    required this.onChanged,
-  });
+/// Small picture of a theme. "Follow phone" is half dark, half light.
+class _ThemePreview extends StatelessWidget {
+  const _ThemePreview(this.mode);
 
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final bool value;
-  final ValueChanged<bool> onChanged;
+  final AppThemeMode mode;
 
   @override
   Widget build(BuildContext context) {
-    final p = context.palette;
-    return _SettingsTile(
-      icon: icon,
-      title: title,
-      subtitle: subtitle,
-      trailing: Switch(
-        value: value,
-        activeThumbColor: p.accentText,
-        onChanged: onChanged,
+    Widget half(AppPalette p) => Expanded(
+      child: ColoredBox(
+        color: p.bg,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+          children: [
+            Container(
+              height: 8,
+              margin: const EdgeInsets.symmetric(horizontal: 6),
+              color: p.raised,
+            ),
+            Container(
+              width: 10,
+              height: 10,
+              decoration: BoxDecoration(
+                color: p.accent,
+                shape: BoxShape.circle,
+              ),
+            ),
+          ],
+        ),
       ),
-      onTap: () => onChanged(!value),
+    );
+
+    return ExcludeSemantics(
+      child: Container(
+        width: 48,
+        height: 48,
+        clipBehavior: Clip.antiAlias,
+        decoration: BoxDecoration(borderRadius: BorderRadius.circular(12)),
+        foregroundDecoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: context.palette.border),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (mode != AppThemeMode.light) half(AppPalette.dark),
+            if (mode != AppThemeMode.dark) half(AppPalette.light),
+          ],
+        ),
+      ),
     );
   }
 }

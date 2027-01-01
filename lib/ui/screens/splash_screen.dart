@@ -1,394 +1,215 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../widgets/motion.dart';
 import 'home_shell.dart';
 import 'onboarding_screen.dart';
 
-/// Animated splash for Melofy.
+/// Splash for Melofy. Always dark.
 ///
-/// The Android launch screen (`launch_background.xml`) draws the exact same
-/// first frame: dark ink, centered glow, top accent line, and the logo badge
-/// with its rings. This screen starts from that frame, so nothing jumps when
-/// Flutter takes over, then the title, tagline and equalizer come in.
+/// The first frame is exactly the native launch screen: the logo centred on
+/// ink, [logoWidth] wide (`launch_background.xml`, the Android 12 splash icon
+/// and `LaunchScreen.storyboard`). Then the ribbon runs out of the logo and the
+/// word comes in. Nothing here waits for the network.
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key, required this.showOnboarding});
 
   final bool showOnboarding;
+
+  static const logoAsset = 'assets/images/splash_mark.png';
+
+  /// Keep in sync with the native launch images.
+  static const double logoWidth = 144;
 
   @override
   State<SplashScreen> createState() => _SplashScreenState();
 }
 
 class _SplashScreenState extends State<SplashScreen>
-    with TickerProviderStateMixin {
-  late final AnimationController _entranceController;
-  late final AnimationController _pulseController;
-
-  late final Animation<double> _titleFade;
-  late final Animation<Offset> _titleSlide;
-  late final Animation<double> _taglineGrow;
-  late final Animation<double> _equalizerFade;
-
-  static const String logoAsset = 'assets/images/app_logo.png';
-  static const String splashImageAsset = 'assets/images/splash_image.png';
-
-  // Badge geometry. Keep in sync with res/drawable/launch_background.xml.
-  static const double _badgeSize = 104;
+    with SingleTickerProviderStateMixin {
+  late final _intro = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 700),
+  );
+  late final _ribbon = CurvedAnimation(
+    parent: _intro,
+    curve: const Interval(0, 0.75, curve: Curves.easeOutCubic),
+  );
+  late final _word = CurvedAnimation(
+    parent: _intro,
+    curve: const Interval(0.4, 1, curve: Curves.easeOut),
+  );
+  Timer? _leave;
+  bool _started = false;
 
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
 
-    _entranceController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1500),
-    );
-
-    // Ambient pulse around the logo badge. Starts at 0, which is the exact
-    // look of the native launch screen.
-    _pulseController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 2200),
-    )..repeat(reverse: true);
-
-    _titleFade = CurvedAnimation(
-      parent: _entranceController,
-      curve: const Interval(0.1, 0.6, curve: Curves.easeOut),
-    );
-
-    _titleSlide = Tween<Offset>(begin: const Offset(0, 0.35), end: Offset.zero)
-        .animate(
-          CurvedAnimation(
-            parent: _entranceController,
-            curve: const Interval(0.1, 0.65, curve: Curves.easeOutCubic),
-          ),
-        );
-
-    _taglineGrow = CurvedAnimation(
-      parent: _entranceController,
-      curve: const Interval(0.4, 0.85, curve: Curves.easeOutCubic),
-    );
-
-    _equalizerFade = CurvedAnimation(
-      parent: _entranceController,
-      curve: const Interval(0.55, 1.0, curve: Curves.easeOut),
-    );
-
-    // Hold the first frame for a beat so the native-to-Flutter hand-off is
-    // not followed by an instant jump, then animate the rest in.
-    Future<void>.delayed(const Duration(milliseconds: 120), () {
-      if (mounted) _entranceController.forward();
-    });
-    _scheduleNavigation();
+    // Hold the native splash until the logo is decoded, so it never blinks.
+    final binding = WidgetsBinding.instance..deferFirstFrame();
+    precacheImage(const AssetImage(SplashScreen.logoAsset), context)
+        .timeout(const Duration(milliseconds: 400), onTimeout: () {})
+        .whenComplete(() {
+          binding.allowFirstFrame();
+          if (mounted) _start();
+        });
+    if (widget.showOnboarding) {
+      unawaited(
+        precacheImage(
+          const AssetImage(OnboardingScreen.heroAsset),
+          context,
+          onError: (_, _) {},
+        ),
+      );
+    }
   }
 
-  Future<void> _scheduleNavigation() async {
-    await Future<void>.delayed(const Duration(milliseconds: 2400));
-    if (!mounted) return;
+  void _start() {
+    final reduced = Motion.reduced(context);
+    if (reduced) {
+      _intro.value = 1;
+    } else {
+      _intro.forward();
+    }
+    _leave = Timer(Duration(milliseconds: reduced ? 500 : 850), _open);
+  }
 
+  void _open() {
+    if (!mounted) return;
     final target = widget.showOnboarding
         ? const OnboardingScreen()
         : const HomeShell();
 
     Navigator.of(context).pushReplacement(
       PageRouteBuilder<void>(
-        transitionDuration: const Duration(milliseconds: 800),
+        transitionDuration: const Duration(milliseconds: 250),
         pageBuilder: (_, _, _) => target,
-        transitionsBuilder: (_, animation, secondaryAnimation, child) {
-          final curved = Motion.decelerate.transform(animation.value);
-          return FadeTransition(
-            opacity: animation,
-            child: Transform.scale(
-              scale: 0.94 + (0.06 * curved),
-              child: child,
-            ),
-          );
-        },
+        transitionsBuilder: (_, animation, _, child) =>
+            FadeTransition(opacity: animation, child: child),
       ),
     );
   }
 
   @override
   void dispose() {
-    _entranceController.dispose();
-    _pulseController.dispose();
+    _leave?.cancel();
+    _ribbon.dispose();
+    _word.dispose();
+    _intro.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    return ThemedScreen(
-      dark: true,
-      child: Scaffold(
-        backgroundColor: AppColors.ink,
-        body: Stack(
-          children: [
-            // Ambient glow, centered like the native launch screen.
-            Positioned.fill(
-              child: AnimatedBuilder(
-                animation: _pulseController,
-                builder: (context, _) {
-                  final pulse = _pulseController.value;
-                  return CustomPaint(
-                    painter: _BackgroundGlowPainter(
-                      glowColor: AppColors.lime.withValues(
-                        alpha: 0.12 + (pulse * 0.08),
-                      ),
-                      pulseFactor: pulse,
-                    ),
-                  );
-                },
-              ),
-            ),
-
-            // Top accent line.
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              height: 3,
-              child: Container(
-                decoration: const BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [
-                      Colors.transparent,
-                      AppColors.lime,
-                      Color(0xFF3DF2E0),
-                      Colors.transparent,
-                    ],
-                  ),
-                ),
-              ),
-            ),
-
-            // Logo badge: dead center, fully visible from the first frame.
-            Center(child: _buildLogo()),
-
-            // Title and tagline, just below the badge.
-            Align(
-              alignment: Alignment.center,
-              child: Transform.translate(
-                offset: const Offset(0, 150),
-                child: _buildTitle(),
-              ),
-            ),
-
-            // Equalizer + status, pinned to the bottom.
-            Align(
-              alignment: Alignment.bottomCenter,
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: 48),
-                child: SafeArea(
-                  top: false,
-                  child: FadeTransition(
-                    opacity: _equalizerFade,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const EqualizerBars(
-                          playing: true,
-                          color: AppColors.lime,
-                          size: 28,
-                          bars: 5,
-                        ),
-                        const SizedBox(height: 16),
-                        Text(
-                          'INITIALIZING...',
-                          style: GoogleFonts.jetBrainsMono(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w500,
-                            letterSpacing: 2.0,
-                            color: AppColors.mutedOnInk.withValues(alpha: 0.7),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
+    const p = AppPalette.dark;
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle.light.copyWith(
+        systemNavigationBarColor: p.bg,
       ),
-    );
-  }
-
-  Widget _buildLogo() {
-    return AnimatedBuilder(
-      animation: _pulseController,
-      builder: (context, _) {
-        final pulse = _pulseController.value;
-        return SizedBox(
-          width: 180,
-          height: 180,
-          child: Stack(
-            alignment: Alignment.center,
+      child: Scaffold(
+        backgroundColor: p.bg,
+        body: LayoutBuilder(
+          builder: (context, constraints) => Stack(
+            fit: StackFit.expand,
             children: [
-              // Outer pulse ring 1
-              Container(
-                width: 140 + (pulse * 20),
-                height: 140 + (pulse * 20),
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: AppColors.lime.withValues(alpha: (1.0 - pulse) * 0.15),
-                ),
+              ExcludeSemantics(
+                child: CustomPaint(painter: _SplashRibbonPainter(_ribbon)),
               ),
-              // Outer pulse ring 2
-              Container(
-                width: 120 + (pulse * 10),
-                height: 120 + (pulse * 10),
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: AppColors.lime.withValues(
-                      alpha: 0.3 - (pulse * 0.15),
-                    ),
-                    width: 1.5,
-                  ),
-                ),
-              ),
-              // Badge
-              Container(
-                width: _badgeSize,
-                height: _badgeSize,
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: AppColors.inkSurface,
-                  border: Border.all(
-                    color: AppColors.lime.withValues(alpha: 0.8),
-                    width: 2,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: AppColors.lime.withValues(
-                        alpha: 0.35 + (pulse * 0.15),
-                      ),
-                      blurRadius: 28 + (pulse * 12),
-                      spreadRadius: 2,
-                    ),
-                  ],
-                ),
+              Center(
                 child: Image.asset(
-                  logoAsset,
-                  fit: BoxFit.contain,
-                  errorBuilder: (_, _, _) => Image.asset(
-                    splashImageAsset,
-                    fit: BoxFit.contain,
-                    errorBuilder: (_, _, _) => const Icon(
-                      Icons.graphic_eq_rounded,
-                      size: 54,
-                      color: AppColors.lime,
-                    ),
+                  SplashScreen.logoAsset,
+                  width: SplashScreen.logoWidth,
+                  gaplessPlayback: true,
+                  excludeFromSemantics: true,
+                ),
+              ),
+              Positioned(
+                left: 0,
+                right: 0,
+                top: constraints.maxHeight / 2 + 96,
+                child: FadeTransition(
+                  opacity: _word,
+                  child: Text(
+                    'Melofy',
+                    textAlign: TextAlign.center,
+                    // A wordmark, not reading text.
+                    textScaler: TextScaler.noScaling,
+                    style: AppText.display(48, color: p.fg),
                   ),
                 ),
               ),
             ],
           ),
-        );
-      },
-    );
-  }
-
-  Widget _buildTitle() {
-    return FadeTransition(
-      opacity: _titleFade,
-      child: SlideTransition(
-        position: _titleSlide,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(
-              'MELOFY',
-              style: GoogleFonts.bebasNeue(
-                fontSize: 52,
-                height: 1.0,
-                letterSpacing: 6.0,
-                color: AppColors.paper,
-                shadows: [
-                  Shadow(
-                    color: AppColors.lime.withValues(alpha: 0.5),
-                    blurRadius: 16,
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 8),
-            // Tagline: the lime rules grow outward as the text appears.
-            AnimatedBuilder(
-              animation: _taglineGrow,
-              builder: (context, _) {
-                final t = _taglineGrow.value;
-                return Opacity(
-                  opacity: t,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 16 * t,
-                        height: 1.5,
-                        color: AppColors.lime,
-                      ),
-                      const SizedBox(width: 8),
-                      Text(
-                        'FEEL THE RHYTHM',
-                        style: GoogleFonts.inter(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 3.5,
-                          color: AppColors.mutedOnInk,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Container(
-                        width: 16 * t,
-                        height: 1.5,
-                        color: AppColors.lime,
-                      ),
-                    ],
-                  ),
-                );
-              },
-            ),
-          ],
         ),
       ),
     );
   }
 }
 
-/// Radial glow centered on the screen (matches the native launch screen).
-class _BackgroundGlowPainter extends CustomPainter {
-  _BackgroundGlowPainter({required this.glowColor, required this.pulseFactor});
+/// Two bands of the logo ribbon that run from the logo to the screen edges.
+class _SplashRibbonPainter extends CustomPainter {
+  _SplashRibbonPainter(this.reveal) : super(repaint: reveal);
 
-  final Color glowColor;
-  final double pulseFactor;
+  final Animation<double> reveal;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, size.height / 2);
-    final radius = size.width * (0.65 + (pulseFactor * 0.1));
+    final t = reveal.value;
+    if (t == 0) return;
+    // Where the band leaves the logo, measured from the centre.
+    const start = SplashScreen.logoWidth * 0.36;
+    final mid = size.width / 2;
+    final length = mid - start;
+    final y = size.height / 2;
 
-    final paint = Paint()
-      ..shader = RadialGradient(
-        center: Alignment.center,
-        radius: 0.8,
-        colors: [
-          glowColor,
-          glowColor.withValues(alpha: 0.05),
-          Colors.transparent,
-        ],
-        stops: const [0.0, 0.5, 1.0],
-      ).createShader(Rect.fromCircle(center: center, radius: radius));
+    // Left band, drawn from the screen edge (x = 0) to the logo.
+    Path band() {
+      double x(double f) => length * f;
+      return Path()
+        ..moveTo(0, y + 20)
+        ..cubicTo(x(0.25), y, x(0.42), y - 30, x(0.64), y - 30)
+        ..cubicTo(x(0.80), y - 30, x(0.92), y - 14, x(1), y - 2)
+        ..lineTo(x(1), y + 14)
+        ..cubicTo(x(0.86), y + 4, x(0.74), y - 4, x(0.60), y - 3)
+        ..cubicTo(x(0.40), y - 2, x(0.20), y + 18, 0, y + 24)
+        ..close();
+    }
 
-    canvas.drawCircle(center, radius, paint);
+    void draw(List<Color> colors) {
+      canvas
+        ..save()
+        ..clipRect(Rect.fromLTRB(length * (1 - t), 0, length, size.height))
+        ..drawPath(
+          band(),
+          Paint()
+            ..shader = LinearGradient(
+              colors: [
+                colors.first.withValues(alpha: 0.48),
+                colors.last.withValues(alpha: 0.48),
+                colors.last.withValues(alpha: 0),
+              ],
+              // Gone before it meets the logo, so it has no cut end.
+              stops: const [0, 0.7, 0.98],
+            ).createShader(Rect.fromLTWH(0, 0, length, size.height)),
+        )
+        ..restore();
+    }
+
+    draw([AppColors.ribbon[0], AppColors.ribbon[1]]);
+    canvas
+      ..save()
+      ..translate(size.width, 0)
+      ..scale(-1, 1);
+    draw([AppColors.ribbon[4], AppColors.ribbon[3]]);
+    canvas.restore();
   }
 
   @override
-  bool shouldRepaint(covariant _BackgroundGlowPainter oldDelegate) {
-    return oldDelegate.glowColor != glowColor ||
-        oldDelegate.pulseFactor != pulseFactor;
-  }
+  bool shouldRepaint(_SplashRibbonPainter old) => false;
 }
